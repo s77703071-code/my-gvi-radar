@@ -42,6 +42,13 @@ declare
     previous_snapshot jsonb;
     existing jsonb;
 begin
+    if to_regprocedure('gvi_access_private.read_access()') is null then
+        raise insufficient_privilege;
+    end if;
+    if (gvi_access_private.read_access()->'allowed') is distinct from 'true'::jsonb then
+        raise insufficient_privilege;
+    end if;
+
     if p_run is null or jsonb_typeof(p_snapshot) is distinct from 'object'
       or not gvi_research_archive_private.hedge_grid_archive_size_ok(p_evidence)
       or octet_length(p_snapshot::text)>24576
