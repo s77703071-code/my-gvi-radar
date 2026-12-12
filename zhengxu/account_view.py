@@ -5,10 +5,10 @@ import time
 import streamlit as st
 
 from .account_export import render_account_portfolio_export
-from .account_research_export import render_account_research_export
+from .account_research_export import render_account_research_export, research_export_sections
 from .account_membership_export import render_account_membership_export
-from .account_trade_export import render_account_trade_export
-from .account_community_export import render_account_community_export
+from .account_trade_export import render_account_trade_export, trade_export_sections
+from .account_community_export import community_export_sections, render_account_community_export
 from .account_deletion import render_account_deletion_request
 from .accounts import (
     _complete_supabase_password_reset,
@@ -22,6 +22,32 @@ from .simulation_api import request_simulation_rpc
 from .workbench import (
     _logout_account,
 )
+
+
+def _render_account_exports(account):
+    exporters = (
+        ("GVI_ACCOUNT_PORTFOLIO_EXPORT", "帳號與投資帳本", render_account_portfolio_export, None),
+        ("GVI_ACCOUNT_RESEARCH_EXPORT", "研究及歷史重播", render_account_research_export, research_export_sections),
+        ("GVI_ACCOUNT_MEMBERSHIP_EXPORT", "會員及學習", render_account_membership_export, None),
+        ("GVI_ACCOUNT_TRADE_EXPORT", "模擬、競賽與成交筆記", render_account_trade_export, trade_export_sections),
+        ("GVI_ACCOUNT_COMMUNITY_EXPORT", "社群及通知", render_account_community_export, community_export_sections),
+    )
+    available = {}
+    for flag, label, render, get_sections in exporters:
+        if feature_enabled(flag):
+            sections = get_sections() if get_sections is not None else None
+            if sections is None or sections:
+                available[label] = (render, sections)
+    if not available or AccountScope.from_session(account).cloud_id is None:
+        return
+    with st.sidebar.expander("個人資料匯出"):
+        selected = (st.selectbox("匯出類別", tuple(available), key="account_profile_export_category")
+                    if len(available) > 1 else next(iter(available)))
+        render, sections = available[selected]
+        if sections is None:
+            render(account)
+        else:
+            render(account, sections)
 
 
 def _render_account_profile(account):
@@ -83,16 +109,7 @@ def render_account_gate():
         st.sidebar.button("登出", key="account_logout", on_click=_logout_account)
         if feature_enabled("GVI_ACCOUNT_PROFILE"):
             _render_account_profile(auth_user)
-        if feature_enabled("GVI_ACCOUNT_PORTFOLIO_EXPORT"):
-            render_account_portfolio_export(auth_user)
-        if feature_enabled("GVI_ACCOUNT_RESEARCH_EXPORT"):
-            render_account_research_export(auth_user)
-        if feature_enabled("GVI_ACCOUNT_MEMBERSHIP_EXPORT"):
-            render_account_membership_export(auth_user)
-        if feature_enabled("GVI_ACCOUNT_TRADE_EXPORT"):
-            render_account_trade_export(auth_user)
-        if feature_enabled("GVI_ACCOUNT_COMMUNITY_EXPORT"):
-            render_account_community_export(auth_user)
+        _render_account_exports(auth_user)
         if feature_enabled("GVI_ACCOUNT_DELETION_REQUEST"):
             render_account_deletion_request(auth_user)
     else:

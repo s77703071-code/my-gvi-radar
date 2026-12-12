@@ -70,19 +70,18 @@ def build_account_portfolio_export(account):
 def render_account_portfolio_export(account):
     if AccountScope.from_session(account).cloud_id is None:
         return
-    with st.sidebar.expander("帳號與投資帳本匯出"):
-        st.caption("包含登入帳號資料、本機投資組合，以及可取得的雲端投資帳本原件與更正紀錄。")
-        if st.button("準備帳號與帳本 JSON", key="account_profile_export"):
-            try:
-                with st.spinner("正在核對帳號及讀取帳本…"):
-                    filename, content = build_account_portfolio_export(account)
-            except ValueError as error:
-                message = str(error)
-                known = ("本機帳本識別", "匯出期間", "這份帳本超過")
-                st.warning(message if message.startswith(known) else "目前無法核對完整的帳本資料。")
-            except Exception:
-                st.error("暫時無法完成匯出。可重新登入後再試。")
-            else:
-                _render_portfolio_export_link(filename, content, label="下載我的帳號與帳本資料（JSON）",
-                                              title="帳號與投資帳本匯出")
-        st.caption("本檔供保存及核對。模擬、競賽、點數和研究日誌依各模組的流程處理。")
+    st.caption("包含登入帳號資料、本機投資組合，以及可取得的雲端投資帳本原件與更正紀錄。")
+    if st.button("準備帳號與帳本 JSON", key="account_profile_export"):
+        try:
+            with st.spinner("正在核對帳號及讀取帳本…"):
+                filename, content = build_account_portfolio_export(account)
+        except ValueError as error:
+            message = str(error)
+            known = ("本機帳本識別", "匯出期間", "這份帳本超過")
+            st.warning(message if message.startswith(known) else "目前無法核對完整的帳本資料。")
+        except Exception:
+            st.error("暫時無法完成匯出。可重新登入後再試。")
+        else:
+            _render_portfolio_export_link(filename, content, label="下載我的帳號與帳本資料（JSON）",
+                                          title="帳號與投資帳本匯出")
+    st.caption("本檔供保存及核對。模擬、競賽、點數和研究日誌依各模組的流程處理。")

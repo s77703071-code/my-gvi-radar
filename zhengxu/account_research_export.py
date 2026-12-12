@@ -157,9 +157,7 @@ def build_account_research_job_export(account, section, dates, page):
     return f"zhengxu-account-{section}-{now:%Y%m%dT%H%M%SZ}-{page}.json", content, data["has_next"]
 
 
-def render_account_research_export(account):
-    if AccountScope.from_session(account).cloud_id is None:
-        return
+def research_export_sections():
     options = []
     if feature_enabled("GVI_RESEARCH_JOURNAL"):
         options.append("研究日誌與策略證據")
@@ -167,43 +165,44 @@ def render_account_research_export(account):
         options.append("歷史重播日誌")
     if feature_enabled("GVI_ACCOUNT_RESEARCH_JOBS_EXPORT"):
         options.extend(JOB_SECTIONS)
-    if not options:
+    return options
+
+
+def render_account_research_export(account, options):
+    selected = st.selectbox("資料來源", options, key="account_research_export_kind")
+    today = datetime.now(timezone.utc).date()
+    if selected in JOB_SECTIONS:
+        dates = st.date_input("背景紀錄日期（UTC）", value=(today - timedelta(days=29), today),
+                              max_value=today, key="account_research_jobs_export_dates")
+        page = st.number_input("下載頁碼", min_value=1, max_value=10000, step=1,
+                               key="account_research_jobs_export_page")
+        render_paged_export_download(build_account_research_job_export, account, JOB_SECTIONS[selected],
+                                     dates, page, key="account_research_jobs_export", subject="背景研究資料")
         return
-    with st.sidebar.expander("研究及重播資料匯出"):
-        selected = st.selectbox("資料來源", options, key="account_research_export_kind")
-        today = datetime.now(timezone.utc).date()
-        if selected in JOB_SECTIONS:
-            dates = st.date_input("背景紀錄日期（UTC）", value=(today - timedelta(days=29), today),
-                                  max_value=today, key="account_research_jobs_export_dates")
-            page = st.number_input("下載頁碼", min_value=1, max_value=10000, step=1,
-                                   key="account_research_jobs_export_page")
-            render_paged_export_download(build_account_research_job_export, account, JOB_SECTIONS[selected],
-                                         dates, page, key="account_research_jobs_export", subject="背景研究資料")
-            return
-        if selected == "研究日誌與策略證據":
-            value = st.date_input("研究資料保存日期（UTC）", value=(today - timedelta(days=29), today),
-                                  max_value=today, key="account_research_export_days")
-            include_evidence = False
-            if feature_enabled("GVI_RESEARCH_STRATEGY_ARCHIVE"):
-                include_evidence = st.checkbox("包含策略證據", value=True, key="account_research_export_evidence")
-            parameters = None
-            if isinstance(value, (list, tuple)) and len(value) == 2:
-                parameters = {"dates": value, "include_evidence": include_evidence}
+    if selected == "研究日誌與策略證據":
+        value = st.date_input("研究資料保存日期（UTC）", value=(today - timedelta(days=29), today),
+                              max_value=today, key="account_research_export_days")
+        include_evidence = False
+        if feature_enabled("GVI_RESEARCH_STRATEGY_ARCHIVE"):
+            include_evidence = st.checkbox("包含策略證據", value=True, key="account_research_export_evidence")
+        parameters = None
+        if isinstance(value, (list, tuple)) and len(value) == 2:
+            parameters = {"dates": value, "include_evidence": include_evidence}
+    else:
+        page = st.number_input("重播清單頁碼", min_value=1, max_value=1001, step=1,
+                               key="account_research_export_page")
+        window = st.slider("此頁的紀錄範圍", min_value=1, max_value=20, value=(1, 1),
+                           key="account_research_export_rows")
+        parameters = {"replay": (page, *window)}
+    if st.button("準備研究資料 JSON", key="account_research_export_fetch", disabled=parameters is None):
+        try:
+            filename, content = build_account_research_export(account, **parameters)
+        except (ServiceReadError, ValueError) as error:
+            known = ("準備時間過長", "這段期間", "下載期間", "這份檔案")
+            st.warning(str(error) if str(error).startswith(known) else
+                       failure_message(error, "目前無法核對所選資料，請稍後再試。"))
+        except Exception:
+            st.error("暫時無法下載，請重新登入後再試。")
         else:
-            page = st.number_input("重播清單頁碼", min_value=1, max_value=1001, step=1,
-                                   key="account_research_export_page")
-            window = st.slider("此頁的紀錄範圍", min_value=1, max_value=20, value=(1, 1),
-                               key="account_research_export_rows")
-            parameters = {"replay": (page, *window)}
-        if st.button("準備研究資料 JSON", key="account_research_export_fetch", disabled=parameters is None):
-            try:
-                filename, content = build_account_research_export(account, **parameters)
-            except (ServiceReadError, ValueError) as error:
-                known = ("準備時間過長", "這段期間", "下載期間", "這份檔案")
-                st.warning(str(error) if str(error).startswith(known) else
-                           failure_message(error, "目前無法核對所選資料，請稍後再試。"))
-            except Exception:
-                st.error("暫時無法下載，請重新登入後再試。")
-            else:
-                _render_portfolio_export_link(filename, content, label="下載所選研究資料（JSON）",
-                                              title="研究資料匯出")
+            _render_portfolio_export_link(filename, content, label="下載所選研究資料（JSON）",
+                                          title="研究資料匯出")
