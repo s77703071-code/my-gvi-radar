@@ -25,6 +25,7 @@ OFFICIAL_CLOSE_CACHE = Path(BASE_DIR) / "official_close_cache.db"
 TWSE_CLOSE = "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY"
 TPEX_CLOSE = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes"
 PILOT_SOURCES = {"2330.TW": "TWSE 證交所", "3293.TWO": "TPEx 櫃買中心"}
+VIEW_RECHECK_INTERVAL = timedelta(minutes=15)
 
 class OfficialCloseMissing(ValueError):
     pass
@@ -279,9 +280,15 @@ def render_official_close(ticker, account=None):
     key = f"official_close_{'market' if expanded else 'pilot'}_{ticker}"
     st.markdown("#### 台股正式收盤價" if expanded else "#### 台股正式收盤價｜試行")
     refresh = st.button("手動刷新正式收盤價", key=f"{key}_refresh")
-    if key not in st.session_state or refresh:
-        previous = st.session_state[key][0] if key in st.session_state else None
+    cached = st.session_state.get(key)
+    checked_key = f"{key}_checked_at"
+    checked_at = st.session_state.get(checked_key)
+    now = datetime.now(TAIPEI)
+    if (cached is None or refresh or checked_at is None
+            or eligible_day(now) > eligible_day(checked_at) or now - checked_at >= VIEW_RECHECK_INTERVAL):
+        previous = cached[0] if cached is not None else None
         st.session_state[key] = read_taiwan_close(ticker, account, expanded=expanded, previous=previous, refresh=refresh)
+        st.session_state[checked_key] = now
 
     close, error, cache_warning = st.session_state[key]
     if cache_warning:
@@ -296,5 +303,5 @@ def render_official_close(ticker, account=None):
                f"取得時間 {observed:%Y-%m-%d %H:%M:%S}（台北）")
     if quote.status is QuoteStatus.LAST_VALID:
         st.warning(f"{error}。顯示最後有效收盤價。")
-    elif quote.as_of < datetime.now(TAIPEI).date():
+    elif quote.as_of < now.date():
         st.caption("顯示已取得的最近盤後資料，請以交易日辨識。")
