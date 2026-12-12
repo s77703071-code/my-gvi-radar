@@ -119,6 +119,7 @@ RELEASE_BATCHES = {
     "hedge-grid-watch": paired_batch("hedge_grid_watch"),
     "taiwan-close": ReleaseBatch(("market_closes_enable.sql", "market_closes_worker_role.sql"),
                                  ("market_closes_pause.sql",)),
+    "taiwan-close-read": ReleaseBatch(("market_closes_enable.sql",), ("market_closes_read_pause.sql",)),
     "competition-taiwan-close-sync": paired_batch("competition_taiwan_close_sync"),
     "us-close": ReleaseBatch(("us_market_closes_enable.sql", "us_market_closes_worker.sql"),
                              ("us_market_closes_pause.sql",)),
