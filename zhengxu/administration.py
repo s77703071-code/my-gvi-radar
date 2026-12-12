@@ -44,7 +44,7 @@ def _require_dual_grid_access(account, *, required=False):
     if allowed:
         return
     for key in ("dual_grid_analysis_results", "dual_grid_analysis_tickers", "dual_grid_backtest_result",
-                "workbench_hedge_grid_result"):
+                "workbench_hedge_grid_result", "workbench_hedge_grid_ai_output"):
         st.session_state.pop(key, None)
     st.warning(message)
     if expired and st.button("重新登入", key="dual_grid_relogin"):
