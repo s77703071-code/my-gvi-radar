@@ -7,7 +7,7 @@ import streamlit as st
 
 from .account_export import MAX_EXPORT_BYTES, export_json_value
 from .account_paged_export import read_export_time, read_paged_account_records, render_paged_export_download
-from .foundation import AccountScope, ServiceReadError, feature_enabled
+from .foundation import ServiceReadError, feature_enabled
 
 
 EXPORT_SECTIONS = {
@@ -56,25 +56,23 @@ def build_account_trade_export(account, section, dates, page):
     return name, content, data["has_next"]
 
 
-def render_account_trade_export(account):
-    if AccountScope.from_session(account).cloud_id is None:
-        return
-    options = [section for section, (_, flag) in EXPORT_SECTIONS.items() if feature_enabled(flag)]
-    if not options:
-        return
-    with st.sidebar.expander("模擬、競賽與成交筆記匯出"):
-        section = st.selectbox("資料類別", options, format_func=lambda item: EXPORT_SECTIONS[item][0],
-                               key="account_trade_export_section")
-        today = datetime.now(timezone.utc).date()
-        dates = st.date_input("匯出紀錄日期（UTC）", value=(today - timedelta(days=29), today),
-                              max_value=today, key="account_trade_export_dates")
-        page = st.number_input("下載頁碼", min_value=1, max_value=10000, step=1, key="account_trade_export_page")
-        if section == "paper":
-            st.caption("檔案附匯出當下的虛擬現金與持倉。點數等獎勵注資各自列出。")
-        if section == "competition":
-            st.caption("競賽帳本按賽事開賽日納入。現金與持倉為匯出當下，成交與結算依各自記錄日期。")
-        if section == "competition-short":
-            st.caption("持倉按賽事開賽日納入，金額與待回補狀態為匯出當下。成交、費用與補償依各自記錄日期。")
-            st.caption("成交以操作識別對回事後日誌。日誌依保存日期匯出，需有交易日誌讀取權限。")
-        render_paged_export_download(build_account_trade_export, account, section, dates, page,
-                                     key="account_trade_export_fetch", subject="交易資料")
+def trade_export_sections():
+    return [section for section, (_, flag) in EXPORT_SECTIONS.items() if feature_enabled(flag)]
+
+
+def render_account_trade_export(account, options):
+    section = st.selectbox("資料類別", options, format_func=lambda item: EXPORT_SECTIONS[item][0],
+                           key="account_trade_export_section")
+    today = datetime.now(timezone.utc).date()
+    dates = st.date_input("匯出紀錄日期（UTC）", value=(today - timedelta(days=29), today),
+                          max_value=today, key="account_trade_export_dates")
+    page = st.number_input("下載頁碼", min_value=1, max_value=10000, step=1, key="account_trade_export_page")
+    if section == "paper":
+        st.caption("檔案附匯出當下的虛擬現金與持倉。點數等獎勵注資各自列出。")
+    if section == "competition":
+        st.caption("競賽帳本按賽事開賽日納入。現金與持倉為匯出當下，成交與結算依各自記錄日期。")
+    if section == "competition-short":
+        st.caption("持倉按賽事開賽日納入，金額與待回補狀態為匯出當下。成交、費用與補償依各自記錄日期。")
+        st.caption("成交以操作識別對回事後日誌。日誌依保存日期匯出，需有交易日誌讀取權限。")
+    render_paged_export_download(build_account_trade_export, account, section, dates, page,
+                                 key="account_trade_export_fetch", subject="交易資料")

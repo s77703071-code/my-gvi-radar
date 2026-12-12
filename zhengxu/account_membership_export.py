@@ -56,13 +56,12 @@ def render_account_membership_export(account):
         options.append("store")
     if feature_enabled("GVI_EDUCATION"):
         options.append("education")
-    with st.sidebar.expander("會員及學習資料匯出"):
-        section = st.selectbox("匯出項目", options, format_func=lambda option: SECTIONS[option][0],
-                               key="account_membership_export_section")
-        today = datetime.now(timezone.utc).date()
-        dates = st.date_input("紀錄日期（UTC）", value=(today - timedelta(days=29), today),
-                              max_value=today, key="account_membership_export_dates")
-        page = st.number_input("匯出頁碼", min_value=1, max_value=10000, step=1,
-                               key="account_membership_export_page")
-        render_paged_export_download(build_account_membership_export, account, section, dates, page,
-                                     key="account_membership_export_fetch", subject="會員資料")
+    section = st.selectbox("匯出項目", options, format_func=lambda option: SECTIONS[option][0],
+                           key="account_membership_export_section")
+    today = datetime.now(timezone.utc).date()
+    dates = st.date_input("紀錄日期（UTC）", value=(today - timedelta(days=29), today),
+                          max_value=today, key="account_membership_export_dates")
+    page = st.number_input("匯出頁碼", min_value=1, max_value=10000, step=1,
+                           key="account_membership_export_page")
+    render_paged_export_download(build_account_membership_export, account, section, dates, page,
+                                 key="account_membership_export_fetch", subject="會員資料")
