@@ -92,17 +92,11 @@ def _load_board(account, event_id, parent_id):
     return result
 
 
-def _render_board(account, state, event_id, can_post):
-    try:
-        board = _load_board(account, event_id, None)
-    except (ValueError, ServiceReadError, RuntimeError) as error:
-        st.warning(failure_message(error,"目前無法讀取此討論區。"))
-        return
+def _render_board(account, state, event_id, can_post, board, can_moderate):
     if board["archived"]:
         st.info("本場討論區已按發布時的規則封存。")
         can_post = False
     posts = {post["id"]:post for post in board["posts"]}
-    can_moderate = board.get("can_moderate",False) and feature_enabled("GVI_COMMUNITY_ADMIN")
     if posts:
         selected = st.selectbox("討論串", tuple(posts), key=f"workbench_community_thread_{event_id}",
                                 format_func=lambda key: posts[key]["title"])
@@ -132,13 +126,6 @@ def _render_board(account, state, event_id, can_post):
 
 
 def _announcement_form(account,state,event_id):
-    if not feature_enabled("GVI_COMMUNITY_ADMIN"):
-        return
-    try:
-        if request_simulation_rpc(account,"gvi_can_publish_competition",{}) is not True:
-            return
-    except (ServiceReadError,RuntimeError):
-        return
     with st.expander("發布公告"):
         maintenance = event_id is None and st.checkbox("系統維護公告",key="workbench_community_maintenance")
         today = datetime.now(TAIPEI).date()
@@ -172,7 +159,7 @@ def _announcement_form(account,state,event_id):
             _send(account,state)
 
 
-def _announcements(account,state,event_id):
+def _announcements(account,state,event_id,can_moderate):
     try:
         records=request_simulation_rpc(account,"gvi_community_announcements",{})
         if not isinstance(records,list):
@@ -191,7 +178,8 @@ def _announcements(account,state,event_id):
             if not notice["read_at"] and st.button("標為已讀",key=f"workbench_community_read_{notice['id']}"):
                 state["pending"]=("gvi_community_mark_read",{"p_notice":notice["id"]})
                 _send(account,state)
-    _announcement_form(account,state,event_id)
+    if can_moderate:
+        _announcement_form(account,state,event_id)
 
 
 def render_community(account,event_id=None,can_post=True):
@@ -207,8 +195,18 @@ def render_community(account,event_id=None,can_post=True):
         if st.button("重試相同操作",key=f"workbench_community_retry_{event_id}"):
             _send(account,state)
         return
+    board_error = None
+    try:
+        board = _load_board(account, event_id, None)
+    except (ValueError, ServiceReadError, RuntimeError) as error:
+        board = {}
+        board_error = failure_message(error, "目前無法讀取此討論區。")
+    can_moderate = board.get("can_moderate") is True and feature_enabled("GVI_COMMUNITY_ADMIN")
     announcements,discussion=st.tabs(("公告","討論區"))
     with announcements:
-        _announcements(account,state,event_id)
+        _announcements(account,state,event_id,can_moderate)
     with discussion:
-        _render_board(account,state,event_id,can_post)
+        if board_error:
+            st.warning(board_error)
+        else:
+            _render_board(account,state,event_id,can_post,board,can_moderate)
