@@ -467,8 +467,9 @@ def render_hedge_grid(account, selected_stock, *, read_ledger=None):
     scope_key = (scope, selected_stock, mode)
     if saved is not None and (not isinstance(saved,SavedHedgeComparison) or saved.scope_key != scope_key):
         st.session_state.pop(STATE_KEY)
-        st.session_state.pop("workbench_hedge_grid_ai_output",None)
         saved = None
+    if saved is None or submitted:
+        st.session_state.pop("workbench_hedge_grid_ai_output", None)
     if submitted:
         st.session_state.pop(STATE_KEY, None)
         try:
