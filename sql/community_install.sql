@@ -77,7 +77,8 @@ create function gvi_community_private.read_board(p_event uuid,p_parent uuid)
 returns jsonb language plpgsql stable security definer set search_path = ''
 as $$
 declare owner_id uuid := gvi_simulation_private.verified_owner();
-declare moderator boolean := gvi_competition_private.can_publish();
+declare moderator boolean := gvi_competition_private.can_publish()
+    and gvi_platform_access_private.verified_mfa(owner_id);
 declare archived boolean := false;
 begin
     perform gvi_platform_access_private.require_access('community',owner_id);
@@ -158,7 +159,8 @@ create function gvi_community_private.change_post(p_post uuid,p_operation uuid,p
 returns text language plpgsql security definer set search_path = ''
 as $$
 declare owner_id uuid := gvi_simulation_private.verified_owner();
-declare moderator boolean := gvi_competition_private.can_publish();
+declare moderator boolean := gvi_competition_private.can_publish()
+    and gvi_platform_access_private.verified_mfa(owner_id);
 declare post gvi_community_private.posts;
 declare history gvi_community_private.post_audit;
 begin
@@ -201,7 +203,7 @@ declare notice gvi_community_private.announcements;
 declare recorded_at timestamptz;
 begin
     perform gvi_platform_access_private.require_access('community',owner_id);
-    if not gvi_competition_private.can_publish() then
+    if not gvi_competition_private.can_publish() or not gvi_platform_access_private.verified_mfa(owner_id) then
         raise exception using errcode='42501',message='無權發布公告';
     end if;
     if p_id is null or char_length(btrim(coalesce(p_title,''))) not between 1 and 160
