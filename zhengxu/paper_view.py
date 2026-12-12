@@ -50,6 +50,31 @@ def _render_balance(ledger, quotes, trading_day):
         st.info(f"{trading_day} 缺少可核對價位：{', '.join(missing)}。")
 
 
+def _read_market(account):
+    try:
+        return read_paper_quotes(account)
+    except (ServiceReadError, RuntimeError) as error:
+        st.warning(failure_message(error, "目前取不到可供模擬的正式收盤價。"))
+        return None
+
+
+def _render_quote_table(market):
+    rate_fields = ("commission_rate", "sell_tax_rate", "slippage_rate")
+    rows = []
+    for quote in market["quotes"]:
+        rates = {field: ledger_number(quote.get(field)) for field in rate_fields}
+        rows.append({
+            **quote,
+            **{field: f"{(rate * 100).normalize():f}%" if rate is not None else "待核對"
+               for field, rate in rates.items()},
+        })
+    st.caption(f"模擬成交日 {market['trading_day']}。成本依標的設定。")
+    st.dataframe(rows, hide_index=True, width="stretch", column_config={
+        "symbol": "代碼", "price": "正式收盤價", "source": "來源", "observed_at": "資料取得時間",
+        "commission_rate": "手續費率", "sell_tax_rate": "交易稅率", "slippage_rate": "滑價率",
+    })
+
+
 def render_paper(account):
     st.title("常駐模擬交易")
     render_discipline("simulation")
@@ -60,7 +85,15 @@ def render_paper(account):
         state = {"owner": owner, "account_id": None, "pending": None}
         st.session_state[PAPER_STATE] = state
     if state["account_id"] is None:
-        if st.button("開啟我的模擬帳本"):
+        preview, book = st.columns(2)
+        if preview.button("查看當日行情與成本"):
+            market = _read_market(account)
+            if market is not None:
+                if market["quotes"]:
+                    _render_quote_table(market)
+                else:
+                    st.info("目前沒有符合試行條件的當日正式收盤價。")
+        if book.button("開啟我的模擬帳本"):
             try:
                 state["account_id"] = open_paper(account)
             except (ServiceReadError, RuntimeError) as error:
@@ -83,24 +116,16 @@ def render_paper(account):
     except (ServiceReadError, RuntimeError) as error:
         st.warning(failure_message(error, "目前無法讀取模擬帳本。"))
         return
-    try:
-        market = read_paper_quotes(account)
-    except (ServiceReadError, RuntimeError) as error:
-        st.warning(failure_message(error, "目前取不到可供模擬的正式收盤價。"))
-        market = {"quotes": [], "trading_day": "當日"}
-    quotes, trading_day = market["quotes"], market["trading_day"]
+    market = _read_market(account)
+    quotes, trading_day = (market["quotes"], market["trading_day"]) if market is not None else ([], "當日")
     _render_balance(ledger, quotes, trading_day)
 
     order, holdings, audit = st.tabs(("模擬委託", "持倉", "近期成交"))
     with order:
-        if not quotes:
+        if market is not None and not quotes:
             st.info("目前沒有符合試行條件的當日正式收盤價。")
-        elif not state["pending"]:
-            st.caption(f"模擬成交日 {trading_day}。成本依標的設定。")
-            st.dataframe(quotes, hide_index=True, width="stretch", column_config={
-                "symbol": "代碼", "price": "正式收盤價", "source": "來源", "observed_at": "資料取得時間",
-                "commission_rate": "手續費率", "sell_tax_rate": "交易稅率", "slippage_rate": "滑價率",
-            })
+        elif quotes and not state["pending"]:
+            _render_quote_table(market)
             with st.form("paper_simulated_order"):
                 stock, side, size = st.columns(3)
                 symbol = stock.selectbox("標的", tuple(quote["symbol"] for quote in quotes))
