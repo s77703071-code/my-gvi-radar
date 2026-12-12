@@ -123,6 +123,7 @@ RELEASE_BATCHES = {
     "us-close": ReleaseBatch(("us_market_closes_enable.sql", "us_market_closes_worker.sql"),
                              ("us_market_closes_pause.sql",)),
     "simulation": paired_batch("simulation_ledger", "replay_journal", "trade_journal"),
+    "replay-journal": paired_batch("replay_journal"),
     "member-education": paired_batch("member_benefits", "member_store", "education"),
     "member-account-export": paired_batch("member_account_export"),
     "trade-account-export": paired_batch("trade_account_export"),
