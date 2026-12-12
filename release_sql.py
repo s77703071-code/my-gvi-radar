@@ -125,6 +125,7 @@ RELEASE_BATCHES = {
     "simulation": paired_batch("simulation_ledger", "replay_journal", "trade_journal"),
     "replay-journal": paired_batch("replay_journal"),
     "member-education": paired_batch("member_benefits", "member_store", "education"),
+    "education-progress": paired_batch("education_progress"),
     "member-account-export": paired_batch("member_account_export"),
     "trade-account-export": paired_batch("trade_account_export"),
     "competition-short-account-export": paired_batch("competition_short_account_export"),
