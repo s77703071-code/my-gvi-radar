@@ -143,6 +143,7 @@ RELEASE_BATCHES = {
     "community-account-export": paired_batch("community_account_export"),
     "research-jobs-account-export": paired_batch("research_jobs_account_export"),
     "community": paired_batch("community", "notifications"),
+    "notifications": paired_batch("notifications"),
     "competition": paired_batch("competition", "competition_admin", "competition_roster_admin",
                                   "competition_scoring", "competition_rewards", "competition_recap"),
     "competition-ai": ReleaseBatch(
