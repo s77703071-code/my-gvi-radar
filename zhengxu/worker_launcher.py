@@ -110,6 +110,8 @@ def worker_environment(job, config):
         args += symbols
     if job == "simulation-quotes" and config.get("GVI_TAIWAN_MARKET_CLOSES") == "1":
         env["GVI_TAIWAN_MARKET_CLOSES"] = "1"
+    if job == "simulation-quotes" and config.get("GVI_SIMULATION_SHARED_CLOSES") == "1":
+        env["GVI_SIMULATION_SHARED_CLOSES"] = "1"
     if job == "taiwan-closes" and config.get("GVI_COMPETITION_TAIWAN_CLOSE_SYNC") == "1":
         env["GVI_COMPETITION_TAIWAN_CLOSE_SYNC"] = "1"
     if job in ("portfolio-risk", "radar-watch", "research-ai", "edgar-financials", "taiwan-financials", "backtest") and config.get("GVI_WORKER_TELEMETRY")=="1":

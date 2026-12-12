@@ -24,6 +24,8 @@
 
 各服務的 `/etc/zhengxu/workers/<工作>.env` 由主機管理者設定，檔案僅 root 可讀。每檔填入 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER`、`PGPASSWORD`、`PGSSLROOTCERT` 和 `GVI_WORKER_LOGIN_ROLE`。憑證檔需允許服務讀取。使用可驗證伺服器名稱及 TLS 的直連路徑。登入角色只授予表中指定的群組角色，不授予資料表、管理員或其他角色的權限。競賽 AI 另填 `GEMINI_API_KEY` 及 `GVI_COMPETITION_GEMINI_MODELS`。美股另填 `GVI_MASSIVE_OFFICIAL_CLOSE_KEY` 及 `GVI_US_CLOSE_SYMBOLS`。上述值由隔離和正式環境各自保管。
 
+常駐模擬行情可先使用共用台股正式收盤資料。以 `simulation-shared-close` 批次安裝並啟用工作角色權限後，在 `simulation-quotes.env` 設定 `GVI_SIMULATION_SHARED_CLOSES=1`。先核對已有成本設定的試行標的、收盤日和取價時間。共用資料未包含合格的當日收盤價時，工作沿用原公開來源。舊日收盤價不供當日模擬委託成交。回復時先移除該設定，再停用此批，既有行情工作及已保存的成交可繼續使用。
+
 先以相同設定在隔離環境執行 `python -m zhengxu.worker_launcher <工作> --verify`。此模式只核對連線，不領取工作。工作單獨試跑後，從管理頁核對開始時間、結果、租約、失敗回復及重送。確認實際資料來源及權限後，再依核准順序啟用單一計時器。交付的單元安裝時均停用，應用程式資料庫的個別工作開關也維持其原有控制。主機系統日誌保留程序成功或失敗，應用程式管理頁保留資料庫的佇列與工作結果。
 
 回復時先停止受影響的計時器及服務，按已審閱 SQL 暫停對應介面和角色，保留帳本、行情和工作紀錄。需要切回前版時，先核對前版指紋，再切換版本目錄及更新服務單元。服務權限需另行收回時，撤銷專用登入角色的群組權限並停用該登入方式。
