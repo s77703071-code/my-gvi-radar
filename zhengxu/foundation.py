@@ -9,6 +9,7 @@ from uuid import UUID
 
 
 FORMAL_FRONTEND_FEATURES = frozenset({
+    "GVI_ACCOUNT_RESEARCH_EXPORT",
     "GVI_EDUCATION",
     "GVI_GRID_WORKSPACE",
     "GVI_HEDGE_GRID",
