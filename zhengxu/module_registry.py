@@ -20,3 +20,23 @@ MODULE_GROUPS = MappingProxyType({
 })
 
 DUAL_GRID_MODULE = "🧠 智慧型雙策略網格系統"
+GRID_WORKSPACE = "🧰 智慧網格交易"
+GRID_GENERATOR = "🤖 網格自動生成器"
+GRID_COMPARE = "⚖️ 網格／持有／定期定額比較"
+PORTFOLIO = "🧭 投資組合理財"
+RADAR = "🚀 華爾街機構級三核心策略雷達"
+BACKTEST = "🧪 技術指標自訂策略回測"
+GRID_PAGES = (GRID_GENERATOR, GRID_COMPARE, DUAL_GRID_MODULE)
+GRID_PAGE_KEY = "workbench_grid_page"
+FIXED_GRID_PAGE = "固定價位回測"
+FIXED_GRID_PLAN_KEY = "workbench_fixed_grid_plan"
+HISTORICAL_REPLAY = "⏮️ 歷史重播訓練"
+PAPER_TRADING = "🧪 常駐模擬交易"
+COMPETITION = "🏆 模擬競賽"
+MEMBER_BENEFITS = "🎟️ 會員權益"
+MEMBER_STORE = "🎁 會員商城"
+EDUCATION = "📘 投資教育"
+COMMUNITY = "💬 公告與討論"
+BACKGROUND = "🛠️ 背景工作"
+HEDGE = "🛡️ 智慧避險"
+TRADE_JOURNAL = "📓 交易與研究日誌"

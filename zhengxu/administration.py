@@ -11,10 +11,9 @@ from .accounts import (
 )
 
 
-def _require_dual_grid_access(account):
-    """Stop the module before it can read data or run a strategy."""
-    if not feature_enabled("GVI_DUAL_GRID_ACCESS"):
-        return
+def _dual_grid_access_result(account, *, required=False):
+    if not required and not feature_enabled("GVI_DUAL_GRID_ACCESS"):
+        return True, "", False
 
     status, access = _dual_grid_permission_request(account, "read_module_access")
     message = "暫時無法確認雙策略網格權限，請稍後再試。"
@@ -26,15 +25,31 @@ def _require_dual_grid_access(account):
                 and "member_override" in access and (override is None or type(override) is bool)
                 and allowed == (global_enabled and override is not False)):
             if allowed:
-                return
+                return True, "", False
             message = ("雙策略網格目前暫停使用。" if not global_enabled
                        else "這個帳號目前無法使用雙策略網格。")
     elif status in (401, 403):
         message = failure_message(ServiceReadError(status), message)
+    return False, message, status == 401
 
-    for key in ("dual_grid_analysis_results", "dual_grid_analysis_tickers", "dual_grid_backtest_result"):
+
+def _dual_grid_access_decision(account, *, required=False):
+    allowed, message, _ = _dual_grid_access_result(account, required=required)
+    return allowed, message
+
+
+def _require_dual_grid_access(account, *, required=False):
+    """Stop the module before it can read data or run a strategy."""
+    allowed, message, expired = _dual_grid_access_result(account, required=required)
+    if allowed:
+        return
+    for key in ("dual_grid_analysis_results", "dual_grid_analysis_tickers", "dual_grid_backtest_result",
+                "workbench_hedge_grid_result"):
         st.session_state.pop(key, None)
     st.warning(message)
+    if expired and st.button("重新登入", key="dual_grid_relogin"):
+        st.session_state["account_relogin_requested"] = True
+        st.rerun()
     st.stop()
 
 

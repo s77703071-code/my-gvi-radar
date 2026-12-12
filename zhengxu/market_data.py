@@ -212,8 +212,12 @@ def _normalize_chip_trade_date(value):
     if value is None:
         return None
     text = str(value).strip()
-    if re.fullmatch(r'\d{8}', text):
-        return f'{text[:4]}-{text[4:6]}-{text[6:8]}'
+    if re.fullmatch(r'\d{7,8}', text):
+        year = int(text[:-4]) + (1911 if len(text) == 7 else 0)
+        try:
+            return pd.Timestamp(year=year, month=int(text[-4:-2]), day=int(text[-2:])).strftime('%Y-%m-%d')
+        except ValueError:
+            return None
     roc_match = re.fullmatch(r'(\d{2,3})[./年-](\d{1,2})[./月-](\d{1,2})日?', text)
     if roc_match:
         year, month, day = map(int, roc_match.groups())
@@ -223,6 +227,8 @@ def _normalize_chip_trade_date(value):
             return pd.Timestamp(year=year, month=month, day=day).strftime('%Y-%m-%d')
         except ValueError:
             return None
+    if not re.fullmatch(r'\d{4}[-/]\d{1,2}[-/]\d{1,2}', text):
+        return None
     parsed = pd.to_datetime(text, errors='coerce')
     return parsed.strftime('%Y-%m-%d') if not pd.isna(parsed) else None
 
@@ -295,7 +301,8 @@ def fetch_institutional_market_data():
                                     headers=headers, timeout=12)
             response.raise_for_status()
             payload = response.json()
-            if payload.get('data') and payload.get('fields'):
+            if (payload.get('date') == query_date and payload.get('stat') == 'OK'
+                    and payload.get('data') and payload.get('fields')):
                 twse_payload, twse_date = payload, query_date
                 break
         except Exception as exc:
@@ -323,8 +330,8 @@ def fetch_institutional_market_data():
                 '外資買賣超股數': (foreign_buy - foreign_sell) if None not in (foreign_buy, foreign_sell) else None,
                 '投信買進股數': trust_buy, '投信賣出股數': trust_sell,
                 '投信買賣超股數': (trust_buy - trust_sell) if None not in (trust_buy, trust_sell) else None,
-                '自營商買進股數': sum(x for x in dealer_buys if x is not None) if any(x is not None for x in dealer_buys) else None,
-                '自營商賣出股數': sum(x for x in dealer_sells if x is not None) if any(x is not None for x in dealer_sells) else None}
+                '自營商買進股數': sum(dealer_buys) if None not in dealer_buys else None,
+                '自營商賣出股數': sum(dealer_sells) if None not in dealer_sells else None}
             if result[code]['自營商買進股數'] is not None and result[code]['自營商賣出股數'] is not None:
                 result[code]['自營商買賣超股數'] = result[code]['自營商買進股數'] - result[code]['自營商賣出股數']
             else:
@@ -341,19 +348,14 @@ def fetch_institutional_market_data():
             code = str(values.get('SecuritiesCompanyCode', '')).strip()
             if not code:
                 continue
-            def find_value(*needles):
-                for key, val in values.items():
-                    if all(n.lower() in key.lower() for n in needles):
-                        return _to_number(val)
-                return None
-            fb, fs = find_value('Foreign Investors', 'Total Buy'), find_value('Foreign Investors', 'Total Sell')
-            tb, ts = find_value('SecuritiesInvestmentTrustCompanies', 'TotalBuy'), find_value('SecuritiesInvestmentTrustCompanies', 'TotalSell')
-            db, ds = find_value('Dealers', 'TotalBuy'), find_value('Dealers', 'TotalSell')
-            # If endpoint labels use spaces in place of camel case, retry common variants.
-            if tb is None: tb = find_value('Securities Investment Trust Companies', 'Total Buy')
-            if ts is None: ts = find_value('Securities Investment Trust Companies', 'Total Sell')
-            if db is None: db = find_value('Dealers', 'Total Buy')
-            if ds is None: ds = find_value('Dealers', 'Total Sell')
+            fields = {key.strip(): value for key, value in values.items()}
+            foreign = 'Foreign Investors include Mainland Area Investors (Foreign Dealers excluded)-'
+            fb = _to_number(fields.get(foreign + 'Total Buy'))
+            fs = _to_number(fields.get(foreign + 'Total Sell'))
+            tb = _to_number(fields.get('SecuritiesInvestmentTrustCompanies-TotalBuy'))
+            ts = _to_number(fields.get('SecuritiesInvestmentTrustCompanies-TotalSell'))
+            db = _to_number(fields.get('Dealers-TotalBuy'))
+            ds = _to_number(fields.get('Dealers-TotalSell'))
             result[code] = {'日期': str(values.get('Date', '最新交易日')), '市場': '上櫃',
                 '股票名稱': str(values.get('CompanyName') or values.get('SecuritiesCompanyName') or values.get('公司名稱') or '').strip(),
                 '外資買進股數': fb, '外資賣出股數': fs, '外資買賣超股數': fb-fs if None not in (fb, fs) else None,
@@ -364,18 +366,22 @@ def fetch_institutional_market_data():
 
     shares_by_code = {}
     names_by_code = {}
-    for url in ('https://openapi.twse.com.tw/v1/opendata/t187ap03_L',
-                'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O'):
+    for market, url in (('上市', 'https://openapi.twse.com.tw/v1/opendata/t187ap03_L'),
+                        ('上櫃', 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O')):
         try:
             response = requests.get(url, headers=headers, timeout=15)
             response.raise_for_status()
             profiles = response.json()
             for profile in profiles if isinstance(profiles, list) else []:
                 code = str(profile.get('公司代號') or profile.get('SecuritiesCompanyCode') or '').strip()
-                shares = _to_number(profile.get('已發行普通股數或TDR原股發行股數') or profile.get('已發行普通股數') or profile.get('IssuedShares'))
+                shares = _to_number(profile.get('已發行普通股數或TDR原股發行股數') or profile.get('已發行普通股數')
+                                    or profile.get('IssueShares') or profile.get('IssuedShares'))
                 company_name = str(profile.get('公司名稱') or profile.get('CompanyName') or profile.get('公司簡稱') or '').strip()
-                if code and shares and shares > 0:
+                trade = result.get(code)
+                if code and shares and shares > 0 and (trade is None or trade['市場'] == market):
                     shares_by_code[code] = shares
+                    if trade is not None:
+                        trade['發行股數出表日期'] = _normalize_chip_trade_date(profile.get('出表日期') or profile.get('Date'))
                 if code and company_name:
                     names_by_code[code] = company_name
         except Exception as exc:
@@ -391,7 +397,8 @@ def build_institutional_screen(trades, shares_by_code, tickers, investor, min_ne
         code = ticker.replace('.TWO', '').replace('.TW', '').strip()
         trade = trades.get(code)
         shares = shares_by_code.get(code)
-        if not trade or not shares:
+        market = '上櫃' if ticker.endswith('.TWO') else '上市' if ticker.endswith('.TW') else None
+        if not trade or not shares or (market is not None and trade['市場'] != market):
             continue
         row = {'股票代碼': ticker, '股票名稱': trade.get('股票名稱') or ticker, '市場': trade['市場'], '資料日期': trade['日期'], '已發行股數': shares}
         for name in ('外資', '投信', '自營商'):
@@ -1403,116 +1410,130 @@ def load_institutional_top10_consecutive_appearances(investor, snapshot_date, lo
         ).reset_index(drop=True)
     return result
 
+def read_market_snapshot(t, *, stock=None, info=None, report_parse_error=None):
+    """Read the existing price and fundamental inputs without writing the market cache."""
+    stock = yf.Ticker(t) if stock is None else stock
+    info = (getattr(stock, "info", None) or {}) if info is None else info
+
+    p_raw = info.get('currentPrice') or info.get('previousClose')
+    if not p_raw:
+        hist = stock.history(period="5d")
+        if not hist.empty:
+            p_raw = float(hist['Close'].iloc[-1])
+    price = float(p_raw) if (p_raw and float(p_raw) > 0) else None
+
+    book_value = info.get('bookValue')
+    bv_source = "yfinance 最新財報" if (book_value is not None and not np.isnan(book_value) and book_value > 0) else None
+
+    raw_roe = info.get('returnOnEquity')
+    roe_val = parse_roe(raw_roe)
+    roe_source = "yfinance 最新財報" if roe_val is not None else None
+
+    # 台股回退機制
+    if (".TW" in t or ".TWO" in t) and (book_value is None or roe_val is None):
+        official_pb, official_pe = fetch_tw_official_pb_pe(t)
+        if (book_value is None or book_value <= 0) and price and official_pb and official_pb > 0:
+            book_value = price / official_pb
+            bv_source = "TWSE/TPEx PB估算值"
+        if roe_val is None and official_pe and official_pe > 0 and official_pb and official_pb > 0:
+            roe_val = parse_roe(official_pb / official_pe)
+            roe_source = "TWSE/TPEx PB/PE代理值"
+
+    # 美股/其他市場彈性回退機制 (1Q -> 半年 -> 1年)
+    if (".TW" not in t and ".TWO" not in t) and (book_value is None or roe_val is None):
+        try:
+            bs_q = stock.quarterly_balance_sheet
+            bs_a = stock.balance_sheet
+            inc_q = stock.quarterly_financials
+            inc_a = stock.financials
+
+            tot_equity = None
+            bv_source_temp = ""
+            # 依序嘗試：季報 -> 年報
+            for bs, src_name in [(bs_q, "yfinance 最新季報遞補"), (bs_a, "yfinance 最新年報遞補")]:
+                if not bs.empty:
+                    for key in ['Total Stockholder Equity', 'Stockholders Equity', 'Common Stock Equity', 'Total Equity Gross Minority Interest']:
+                        if key in bs.index:
+                            found_eq = bs.loc[key].iloc[0]
+                            if pd.notnull(found_eq):
+                                tot_equity = float(found_eq)
+                                bv_source_temp = src_name
+                                break
+                if tot_equity is not None: break
+
+            if book_value is None and tot_equity is not None:
+                shares_out = info.get('sharesOutstanding') or info.get('impliedSharesOutstanding')
+                if shares_out and shares_out > 0:
+                    calculated_bv = tot_equity / float(shares_out)
+                    if calculated_bv > 0:
+                        book_value = calculated_bv
+                        bv_source = bv_source_temp
+                    else:
+                        bv_source = "美股負股東權益(庫藏股/虧損)"
+
+            if roe_val is None and tot_equity is not None and tot_equity > 0:
+                roe_source_temp = ""
+                net_inc = None
+                if not inc_q.empty:
+                    for net_key in ['Net Income', 'Net Income Common Stockholders', 'Net Income Including Noncontrolling Interests']:
+                        if net_key in inc_q.index:
+                            inc_series = inc_q.loc[net_key].dropna()
+                            if len(inc_series) >= 4:
+                                net_inc = float(inc_series.iloc[:4].sum())
+                                roe_source_temp = "yfinance 近四季(TTM)推算"
+                            elif len(inc_series) >= 2:
+                                net_inc = float(inc_series.iloc[:2].sum()) * 2
+                                roe_source_temp = "yfinance 近半年年化推算"
+                            elif len(inc_series) > 0:
+                                net_inc = float(inc_series.iloc[0]) * 4
+                                roe_source_temp = "yfinance 單季年化推算"
+                            break
+                if net_inc is None and not inc_a.empty:
+                    for net_key in ['Net Income', 'Net Income Common Stockholders', 'Net Income Including Noncontrolling Interests']:
+                        if net_key in inc_a.index:
+                            inc_series = inc_a.loc[net_key].dropna()
+                            if len(inc_series) > 0:
+                                net_inc = float(inc_series.iloc[0])
+                                roe_source_temp = "yfinance 最新年報遞補"
+                            break
+
+                if net_inc is not None:
+                    roe_val = parse_roe(net_inc / tot_equity)
+                    roe_source = roe_source_temp
+        except Exception as us_err:
+            if report_parse_error is not None:
+                report_parse_error(us_err)
+
+    bv_val = float(book_value) if (book_value is not None and not np.isnan(book_value) and book_value > 0) else None
+    roe_val = parse_roe(roe_val)
+
+    gvi = calculate_gvi(price, bv_val, roe_val) if (price and price > 0 and bv_val and bv_val > 0 and roe_val is not None) else None
+
+    mcap = info.get('marketCap')
+    mcap_val = float(mcap) if (mcap and float(mcap) > 0) else None
+    shares_val = (mcap_val / price) if (mcap_val and price and price > 0) else None
+    updated_at = int(time.time())
+
+    return {
+        "close": price, "gvi": gvi, "roe": roe_val, "mcap": mcap_val, "shares": shares_val,
+        "book_value": bv_val, "roe_source": roe_source, "bv_source": bv_source, "updated_at": updated_at,
+    }
+
+
 def signature_save_to_db(t):
     try:
-        stock = yf.Ticker(t)
-        info = stock.info if hasattr(stock, 'info') and stock.info else {}
-
-        p_raw = info.get('currentPrice') or info.get('previousClose')
-        if not p_raw:
-            hist = stock.history(period="5d")
-            if not hist.empty:
-                p_raw = float(hist['Close'].iloc[-1])
-        price = float(p_raw) if (p_raw and float(p_raw) > 0) else None
-
-        book_value = info.get('bookValue')
-        bv_source = "yfinance 最新財報" if (book_value is not None and not np.isnan(book_value) and book_value > 0) else None
-
-        raw_roe = info.get('returnOnEquity')
-        roe_val = parse_roe(raw_roe)
-        roe_source = "yfinance 最新財報" if roe_val is not None else None
-
-        # 台股回退機制
-        if (".TW" in t or ".TWO" in t) and (book_value is None or roe_val is None):
-            official_pb, official_pe = fetch_tw_official_pb_pe(t)
-            if (book_value is None or book_value <= 0) and price and official_pb and official_pb > 0:
-                book_value = price / official_pb
-                bv_source = "TWSE/TPEx PB估算值"
-            if roe_val is None and official_pe and official_pe > 0 and official_pb and official_pb > 0:
-                roe_val = parse_roe(official_pb / official_pe)
-                roe_source = "TWSE/TPEx PB/PE代理值"
-
-        # 美股/其他市場彈性回退機制 (1Q -> 半年 -> 1年)
-        if (".TW" not in t and ".TWO" not in t) and (book_value is None or roe_val is None):
-            try:
-                bs_q = stock.quarterly_balance_sheet
-                bs_a = stock.balance_sheet
-                inc_q = stock.quarterly_financials
-                inc_a = stock.financials
-
-                tot_equity = None
-                bv_source_temp = ""
-                # 依序嘗試：季報 -> 年報
-                for bs, src_name in [(bs_q, "yfinance 最新季報遞補"), (bs_a, "yfinance 最新年報遞補")]:
-                    if not bs.empty:
-                        for key in ['Total Stockholder Equity', 'Stockholders Equity', 'Common Stock Equity', 'Total Equity Gross Minority Interest']:
-                            if key in bs.index:
-                                found_eq = bs.loc[key].iloc[0]
-                                if pd.notnull(found_eq):
-                                    tot_equity = float(found_eq)
-                                    bv_source_temp = src_name
-                                    break
-                    if tot_equity is not None: break
-
-                if book_value is None and tot_equity is not None:
-                    shares_out = info.get('sharesOutstanding') or info.get('impliedSharesOutstanding')
-                    if shares_out and shares_out > 0:
-                        calculated_bv = tot_equity / float(shares_out)
-                        if calculated_bv > 0:
-                            book_value = calculated_bv
-                            bv_source = bv_source_temp
-                        else:
-                            bv_source = "美股負股東權益(庫藏股/虧損)"
-
-                if roe_val is None and tot_equity is not None and tot_equity > 0:
-                    roe_source_temp = ""
-                    net_inc = None
-                    if not inc_q.empty:
-                        for net_key in ['Net Income', 'Net Income Common Stockholders', 'Net Income Including Noncontrolling Interests']:
-                            if net_key in inc_q.index:
-                                inc_series = inc_q.loc[net_key].dropna()
-                                if len(inc_series) >= 4:
-                                    net_inc = float(inc_series.iloc[:4].sum())
-                                    roe_source_temp = "yfinance 近四季(TTM)推算"
-                                elif len(inc_series) >= 2:
-                                    net_inc = float(inc_series.iloc[:2].sum()) * 2
-                                    roe_source_temp = "yfinance 近半年年化推算"
-                                elif len(inc_series) > 0:
-                                    net_inc = float(inc_series.iloc[0]) * 4
-                                    roe_source_temp = "yfinance 單季年化推算"
-                                break
-                    if net_inc is None and not inc_a.empty:
-                        for net_key in ['Net Income', 'Net Income Common Stockholders', 'Net Income Including Noncontrolling Interests']:
-                            if net_key in inc_a.index:
-                                inc_series = inc_a.loc[net_key].dropna()
-                                if len(inc_series) > 0:
-                                    net_inc = float(inc_series.iloc[0])
-                                    roe_source_temp = "yfinance 最新年報遞補"
-                                break
-
-                    if net_inc is not None:
-                        roe_val = parse_roe(net_inc / tot_equity)
-                        roe_source = roe_source_temp
-            except Exception as us_err:
-                st.sidebar.caption(f"美股財報備援解析提醒 [{t}]: {us_err}")
-
-        bv_val = float(book_value) if (book_value is not None and not np.isnan(book_value) and book_value > 0) else None
-        roe_val = parse_roe(roe_val)
-
-        gvi = calculate_gvi(price, bv_val, roe_val) if (price and price > 0 and bv_val and bv_val > 0 and roe_val is not None) else None
-
-        mcap = info.get('marketCap')
-        mcap_val = float(mcap) if (mcap and float(mcap) > 0) else None
-        shares_val = (mcap_val / price) if (mcap_val and price and price > 0) else None
-        updated_at = int(time.time())
-
+        row = read_market_snapshot(t, report_parse_error=lambda error: st.sidebar.caption(
+            f"美股財報備援解析提醒 [{t}]: {error}"
+        ))
+        price = row["close"]
         conn = sqlite3.connect(DB_FILE)
         c = conn.cursor()
         c.execute('''INSERT OR REPLACE INTO market_data
                      (ticker, date, open, high, low, close, volume, gvi, roe, mcap, shares, book_value, roe_source, bv_source, updated_at)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                   (t, "LATEST", price, price, price, price, 10000,
-                   gvi, roe_val, mcap_val, shares_val, bv_val, roe_source, bv_source, updated_at))
+                   row["gvi"], row["roe"], row["mcap"], row["shares"], row["book_value"],
+                   row["roe_source"], row["bv_source"], row["updated_at"]))
         conn.commit()
         conn.close()
     except Exception as e:
@@ -1649,10 +1670,6 @@ def calculate_chip_and_backtest(ticker_name, df, timeframe_name):
     if isinstance(df.columns, pd.MultiIndex): df.columns = df.columns.get_level_values(0)
     if df.index.tz is not None: df.index = df.index.tz_localize(None)
     df = df.dropna(subset=['Close', 'Low', 'Volume']).copy()
-
-    # 避開不必要的 Resample，防止時間軸被擠壓成單一 K 棒
-    if timeframe_name == "半年": df = df.resample('6ME').last().dropna()
-    elif timeframe_name == "1年": df = df.resample('12ME').last().dropna()
 
     if df.empty or len(df) < 5: return df, "盤後快取中", 0.0
 

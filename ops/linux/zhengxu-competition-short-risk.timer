@@ -1,0 +1,11 @@
+[Unit]
+Description=Zhengxu simulated short competition risk review
+
+[Timer]
+OnCalendar=*-*-* *:02,12,22,32,42,52:00 UTC
+Persistent=true
+AccuracySec=20s
+Unit=zhengxu-worker@competition-short-risk.service
+
+[Install]
+WantedBy=timers.target

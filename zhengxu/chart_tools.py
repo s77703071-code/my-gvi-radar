@@ -2,14 +2,13 @@
 
 import json
 import pandas as pd
-import streamlit.components.v1 as components
 
 
 def render_plotly_delete_hotkey(st, chart_key, clear_revision=0):
     """Persist drawn Plotly shapes and keep erase controls working after reruns."""
-    encoded_key = json.dumps(str(chart_key))
+    encoded_key = json.dumps(str(chart_key)).replace("<", "\\u003c")
     encoded_revision = json.dumps(int(clear_revision))
-    components.html(f"""
+    st.iframe(f"""
     <style>
       body {{ margin: 0; font-family: sans-serif; color: #173B2C; background: transparent; }}
       #shape-delete-panel {{ display: flex; align-items: center; gap: 8px; overflow-x: auto;
@@ -135,7 +134,7 @@ def render_plotly_delete_hotkey(st, chart_key, clear_revision=0):
       }} catch (_error) {{ /* Built-in Plotly eraser remains available if browser isolation blocks this shortcut. */ }}
     }})();
     </script>
-    """, height=90, scrolling=False)
+    """, height=90, alt="傳統 K 線標記刪除工具")
 
 
 def _format_optional_cell(value, format_string):

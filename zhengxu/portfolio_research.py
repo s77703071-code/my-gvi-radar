@@ -8,6 +8,8 @@ import streamlit as st
 
 from .asset_exposure import build_asset_exposure
 from .asset_state import build_asset_state, ledger_number
+from .foundation import feature_enabled
+from .portfolio_sector import render_sector_exposure
 from .risk_review import DEMO_SETTINGS, DEMO_SNAPSHOTS, render_risk_budget
 
 
@@ -168,11 +170,14 @@ def render_portfolio_research(positions, *, scope, source, open_chart, settings=
         with exposure_tab:
             if rows:
                 _render_asset_exposure(assets, exposure)
+                if feature_enabled("GVI_PORTFOLIO_SECTOR_EXPOSURE"):
+                    render_sector_exposure(rows, assets, key=key, demo=use_demo, symbol_of=_chart_symbol)
             else:
                 st.info("目前沒有持倉可分析。")
         with risk_tab:
             render_risk_budget(assets, exposure, DEMO_SETTINGS if use_demo else settings or {},
-                               DEMO_SNAPSHOTS if use_demo else snapshots, key=key, demo=use_demo)
+                               DEMO_SNAPSHOTS if use_demo else snapshots, key=key, demo=use_demo,
+                               rows=rows, chart_symbol=_chart_symbol)
 
 
 def _render_position_valuation(rows, assets, *, key, use_demo, open_chart):

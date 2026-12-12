@@ -4,12 +4,21 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+from .fixed_grid_study import GridPlan, validate_grid_plan
+from .foundation import feature_enabled
 from .grid import (
     recommend_dynamic_grid,
 )
 from .market_data import (
     fetch_grid_daily_history,
 )
+from .module_registry import FIXED_GRID_PAGE, FIXED_GRID_PLAN_KEY, GRID_PAGE_KEY
+
+
+def _send_fixed_plan(plan):
+    validate_grid_plan(plan)
+    st.session_state[FIXED_GRID_PLAN_KEY] = plan
+    st.session_state[GRID_PAGE_KEY] = FIXED_GRID_PAGE
 
 
 def render_grid(price_val, selected_stock):
@@ -60,7 +69,7 @@ def render_grid(price_val, selected_stock):
 
         g_top1, g_top2, g_top3 = st.columns(3)
         with g_top1:
-            total_capital = st.number_input("💵 投入總資金 (元/$)", value=100000, step=10000, key="grid_capital")
+            total_capital = st.number_input("💵 投入總資金 (元/$)", min_value=1,value=100000, step=10000, key="grid_capital")
         with g_top2:
             grid_strategy = st.selectbox(
                 "🎯 選擇網格核心策略機制",
@@ -77,6 +86,12 @@ def render_grid(price_val, selected_stock):
             input_upper = st.number_input("網格上限價格", min_value=0.01, step=0.01, format="%.2f", key="grid_upper")
         with g_col3:
             input_num = st.number_input("規劃總格數", min_value=3, max_value=50, step=1, key="grid_num")
+
+        if feature_enabled("GVI_GRID_WORKSPACE"):
+            plan = GridPlan(selected_stock,input_lower,input_upper,input_num,total_capital,
+                            init_stock_ratio,int(grid_strategy[0]))
+            st.button("把這組參數送往固定價位回測",key="workbench_send_grid_plan",
+                      on_click=_send_fixed_plan,args=(plan,),disabled=input_lower>=input_upper)
 
         init_stock_cash = total_capital * (init_stock_ratio / 100.0)
         init_shares = int(init_stock_cash // grid_p) if grid_p > 0 else 0

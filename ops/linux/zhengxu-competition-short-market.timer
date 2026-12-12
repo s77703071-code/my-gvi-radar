@@ -1,0 +1,11 @@
+[Unit]
+Description=Zhengxu simulated short competition distributions
+
+[Timer]
+OnCalendar=*-*-* *:07,17,27,37,47,57:00 UTC
+Persistent=true
+AccuracySec=20s
+Unit=zhengxu-worker@competition-short-market.service
+
+[Install]
+WantedBy=timers.target

@@ -2,8 +2,10 @@
 
 import streamlit as st
 
-from .foundation import AccountScope, record_module_action
-from .portfolio_risk import allocation_check, cash_budget, drawdown_status, snapshot_risk
+from .foundation import AccountScope, feature_enabled, record_module_action
+from .historical_risk_view import render_historical_risk
+from .portfolio_risk import SCENARIO_VERSION, allocation_check, cash_budget, drawdown_status, snapshot_risk, stress_scenario
+from .portfolio_performance_view import render_adjusted_performance
 
 
 DEMO_SETTINGS = {
@@ -22,8 +24,14 @@ def _twd(amount):
     return f"NT$ {amount:,.2f}" if amount is not None else "資料不足"
 
 
-def render_risk_budget(assets, exposure, settings, snapshots, *, key, demo):
-    budget_tab, history_tab = st.tabs(("資金預算與配置", "快照與回撤"))
+def render_risk_budget(assets, exposure, settings, snapshots, *, key, demo, rows, chart_symbol):
+    budget_tab, history_tab, scenario_tab, price_tab = st.tabs(
+        ("資金預算與配置", "快照與回撤", "情境壓力測試", "波動與相關性")
+    )
+    with scenario_tab:
+        _render_stress_scenario(rows, assets, key, demo)
+    with price_tab:
+        render_historical_risk(rows,assets,chart_symbol,key=key,demo=demo)
     with budget_tab:
         budget = cash_budget(assets, settings)
         floor, remaining, shortfall = st.columns(3)
@@ -80,3 +88,29 @@ def render_risk_budget(assets, exposure, settings, snapshots, *, key, demo):
             st.write(status)
         else:
             st.info("尚無可用的已存回撤門檻，僅顯示快照估算。")
+        if feature_enabled("GVI_PORTFOLIO_ADJUSTED_PERFORMANCE"):
+            render_adjusted_performance(snapshots, settings, key=key, demo=demo)
+
+
+def _render_stress_scenario(rows, assets, key, demo):
+    st.caption("使用帳本目前保存的部位、價格與匯率。股票和債券先依原幣價格變動，再換算外幣部位。"
+               "現金與其他類別只套用外幣匯率變動。結果為指定情境的估算。")
+    if stress_scenario(rows, assets, 0, 0, 0) is None:
+        st.info("情境試算需要完整的估值、幣別及資產類別。")
+        return
+    form_key = f"{key}_{'demo' if demo else 'ledger'}_scenario"
+    with st.form(form_key):
+        first, second, third = st.columns(3)
+        stocks = first.number_input("股票原幣價格變動（%）", -100.0, 100.0, 0.0, step=1.0)
+        bonds = second.number_input("債券原幣價格變動（%）", -100.0, 100.0, 0.0, step=1.0)
+        fx = third.number_input("外幣對台幣變動（%）", -100.0, 100.0, 0.0, step=1.0,
+                                help="正數代表一單位外幣可換得較多台幣。")
+        submitted = st.form_submit_button("試算指定情境")
+    if submitted:
+        outcome = stress_scenario(rows, assets, stocks, bonds, fx)
+        before, after = st.columns(2)
+        before.metric("基準帳本市值", _twd(outcome.before))
+        after.metric("情境估算市值", _twd(outcome.after), _twd(outcome.change))
+        st.dataframe([{"帳本幣別": currency, "基準（TWD）": _twd(initial), "情境（TWD）": _twd(shocked)}
+                      for currency, initial, shocked in outcome.by_currency], hide_index=True)
+        st.caption(f"規則版本 {SCENARIO_VERSION} · 股票 {stocks:+.2f}% · 債券 {bonds:+.2f}% · 外幣 {fx:+.2f}%")

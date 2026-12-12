@@ -1,11 +1,13 @@
 """Technical indicator backtest controls and result display."""
 
+from datetime import datetime
+from hashlib import sha256
+
 from plotly.subplots import make_subplots
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-import yfinance as yf
 
 from .backtest import (
     _count_ma_cross_events,
@@ -18,22 +20,354 @@ from .backtest import (
     describe_backtest_conditions,
     run_strategy_backtest,
 )
+from .backtest_actions import add_dividend_entitlements, read_yahoo_action_history
+from .backtest_calendar import TPEX_MARKET, check_daily_sessions, completed_session_dates, reference_market
+from .tpex_market_sessions import check_tpex_daily_sessions
+from .backtest_execution import (
+    BOARD_LOT,
+    BoardLotAccount,
+    ordinary_settlement_dates,
+    read_daily_price_limits,
+    read_twse_order_history,
+)
+from .chart_quotes import calendar_period_start, download_chart_history
 from .chart_tools import (
     _format_optional_cell,
 )
+from .foundation import feature_enabled
 from .grid import (
     simulate_monthly_dca,
 )
 from .market_data import (
     calculate_chip_and_backtest,
 )
+from .strategy_watch_view import render_strategy_watches
+from .strategy_panel_view import render_multi_symbol_study
+from .official_close import TAIPEI
+from .taiwan_cash_distributions import (
+    ISSUER_FIELDS,
+    StockDistributionRequired,
+    read_issuer_stock_dividends,
+    read_twse_cash_distributions,
+    read_twse_distribution_detail,
+)
+from .taiwan_holidays import read_twse_calendar
+from .taiwan_price_limits import read_twse_price_limits
+from .tpex_cash_distributions import PAGE as TPEX_DIVIDEND_PAGE, read_tpex_cash_distributions
+from .tpex_order_history import QUOTE_PAGE as TPEX_QUOTE_PAGE, read_tpex_order_history
+from .tpex_trading_pauses import read_tpex_pauses
+from .taiwan_trading_pauses import classify_pause_days, read_twse_pauses
+
+
+def _render_company_action_research(ticker, index, indicator_args, entry, exit_rules, risk_ratio, costs, is_taiwan, next_open):
+    st.markdown("#### 公司事件與含息績效")
+    currency = "TWD" if is_taiwan else "USD"
+    try:
+        if len(index)<2:
+            raise ValueError("公司事件對照至少需要兩筆日線。")
+        history = read_yahoo_action_history(ticker,index,currency)
+        frame = compute_kline_indicator_frame(history,**indicator_args)
+        dates = history.index.strftime("%Y-%m-%d").tolist()
+        rows = []
+        for label, mode in (("策略同日收盤",False),("策略次日開盤",True)) if next_open else (("策略同日收盤",False),):
+            fills = run_strategy_backtest(frame,entry,exit_rules,dates,risk_ratio,next_open=mode)
+            analysis = analyze_indicator_backtest(frame,fills,*costs,"1日",is_taiwan)
+            if analysis is None:
+                raise ValueError("公司事件的日線無法用於本次回測。")
+            comparisons = [(label,False)]
+            if not rows:
+                comparisons.append(("同標的買進持有",True))
+            for name, benchmark in comparisons:
+                result = add_dividend_entitlements(history,fills,analysis,*costs[:2],costs[3],benchmark=benchmark)
+                metrics = analysis["benchmark_metrics"] if benchmark else analysis["strategy_metrics"]
+                rows.append({"模式":name,"原幣":currency,"純價格報酬":f"{metrics['cumulative_return']:+.2%}",
+                             "稅前股息權利":f"{result.dividend_entitlement.sum():,.2f}",
+                             "含股息權利報酬":f"{result.ending_value/costs[0]-1:+.2%}",
+                             "含股息權利最大回撤":f"{result.deepest_drawdown:.2%}"})
+    except ValueError as error:
+        st.info(str(error))
+        return
+    except (RuntimeError,ArithmeticError,KeyError,TypeError,OSError):
+        st.info("暫時無法核對日線與公司事件。原回測結果仍可查看。")
+        return
+    st.dataframe(rows,hide_index=True,width="stretch")
+    st.caption("Yahoo Finance 此次取用已反映股票分割的收盤價與事件。除息日前已持有才列入股息權利，"
+               "依除息日入估值，維持稅前且未再投資。")
+    events = history.loc[(history["Dividends"]>0) | (history["Stock Splits"]>0),["Dividends","Stock Splits"]]
+    if not events.empty:
+        with st.expander("查看來源回傳的公司事件"):
+            st.dataframe(events.rename(columns={"Dividends":"每股現金股息","Stock Splits":"股票分割比率"}),
+                         width="stretch")
+
+
+def _board_distributions(ticker, start, end, content):
+    try:
+        with st.spinner("正在核對證交所除權息事件…"):
+            if content is None:
+                return read_twse_cash_distributions(ticker,start,end), {}
+            events = read_issuer_stock_dividends(content,ticker,start,end)
+            cash = read_twse_cash_distributions(ticker,start,end,stock_events=events)
+            if any(event.ex_day<day<=event.delivery_day for event in events.values() for day in cash.keys()|events.keys()):
+                raise ValueError("配股發放前另有除權息，需要核對待發放股數是否有參與權利。")
+            return cash, events
+    except StockDistributionRequired as event:
+        st.info(str(event))
+        try:
+            detail = read_twse_distribution_detail(ticker,event.day)
+        except ValueError:
+            st.caption("目前無法核對證交所的配股明細。")
+        else:
+            with st.expander("查看證交所除權息明細"):
+                st.markdown(f"[{event.day} 證交所報表]({detail.source})")
+                st.caption(
+                    f"現金股利每股 {detail.cash_per_share:f} 元。"
+                    f"報表列示每千股無償配股 {detail.printed_bonus_per_thousand:f} 股，"
+                    f"現金增資可認購 {detail.paid_subscription_per_thousand:f} 股"
+                    f"（認購價每股 {detail.subscription_price:f} 元）。"
+                    "精確配發股數及可交易日期請核對發行公司公告。"
+                )
+    except ValueError as error:
+        st.info(str(error))
+    return None, {}
+
+
+def _render_board_lot_research(ticker, start, end, indicator_args, entry, exit_rules, target, costs, limit_content,
+                               *, settled_cash=False, minimum_commission=0, check_pauses=False, public_limits=False,
+                               check_dividends=False, stock_dividend_content=None, listing_notice_number=None):
+    st.markdown("#### 台股整張委託試算")
+    otc = ticker.endswith(".TWO")
+    exchange = "櫃買中心" if otc else "證交所"
+    report = None
+    try:
+        distributions, stock_events = (None, {})
+        if check_dividends and not otc:
+            distributions, stock_events = _board_distributions(ticker,start.date(),end.date(),stock_dividend_content)
+        history_scope = {"stock_dividends":stock_events} if stock_events else {}
+        with st.spinner(f"正在核對{exchange}原始日線與公司事件…"):
+            full_pauses, partial_pauses, market_days, settlement_only = set(), set(), (), ()
+            if otc:
+                notice_options = {"listing_notice_number": listing_notice_number} if listing_notice_number else {}
+                report = read_tpex_order_history(ticker, start, end, **notice_options)
+                history = report.prices
+                if check_pauses:
+                    if end.date() >= datetime.now(TAIPEI).date():
+                        raise ValueError("請選取已結束的日期核對暫停交易。")
+                    sessions = sorted(set(history.index.date) | set(report.no_trade))
+                    full_pauses, partial_pauses = classify_pause_days(
+                        read_tpex_pauses(ticker, start.date(), end.date()), sessions,
+                    )
+                    if not full_pauses <= set(report.no_trade):
+                        raise ValueError("櫃買停牌公告與官方當日成交資料不一致，暫停本次整張試算。")
+                if check_dividends:
+                    try:
+                        distributions = read_tpex_cash_distributions(ticker,start.date(),end.date(),report)
+                    except ValueError as error:
+                        st.info(str(error))
+            elif settled_cash or check_pauses:
+                if (end.year - start.year) * 12 + end.month - start.month >= 6:
+                    raise ValueError("證交所月資料一次最多核對六個月份。")
+                if end.date() >= datetime.now(TAIPEI).date():
+                    raise ValueError("請選取已結束的日期核對交割或暫停交易。")
+                closed, settlement_only, _ = read_twse_calendar(start.date(), end.date())
+                if check_pauses:
+                    market_days = tuple(completed_session_dates(start, end, "XTAI", closed_dates=closed).date)
+                    full_pauses, partial_pauses = classify_pause_days(
+                        read_twse_pauses(ticker, start.date(), end.date()), market_days,
+                    )
+                history = read_twse_order_history(ticker,start,end,closed_dates=closed,paused_dates=full_pauses,
+                                                  **history_scope)
+            else:
+                history = read_twse_order_history(ticker,start,end,**history_scope)
+        if len(history) < 2:
+            raise ValueError("整張委託試算至少需要兩個交易日。")
+        dates = history.index.strftime("%Y-%m-%d")
+        trading_days = tuple(history.index.date)
+        market_previous = dict(zip(market_days[1:], market_days[:-1], strict=True))
+        if otc:
+            market_previous = dict(zip(trading_days,report.previous_sessions,strict=True))
+        partial_indices = tuple(i for i, day in enumerate(trading_days) if day in partial_pauses)
+        skipped = set(report.no_trade) if otc else full_pauses
+        reopenings = tuple(i for i, day in enumerate(trading_days) if market_previous.get(day) in skipped)
+        settlement_dates = (ordinary_settlement_dates(history.index, settlement_only, market_sessions=market_days)
+                            if settled_cash else None)
+        limits = report.bounds if otc else None
+        if not otc and public_limits:
+            with st.spinner("正在核對證交所每日股價升降幅度…"):
+                report = read_twse_price_limits(ticker, history)
+            limits = report.bounds
+        elif not otc and limit_content is not None:
+            limits = read_daily_price_limits(limit_content, ticker, history)
+        options = {"price_limits": limits, "minimum_commission": minimum_commission,
+                   "trading_dates": history.index, "settlement_dates": settlement_dates,
+                   "partial_pause_indices": partial_indices, "stock_dividends": stock_events.values()}
+        reopening_options = {"reopening_reason":"原預計成交日無成交，買進訊號已略過"} if otc else {}
+        account = BoardLotAccount(*costs, **options, reopening_indices=reopenings, **reopening_options)
+        benchmark = BoardLotAccount(*costs, **options)
+        indicators = compute_kline_indicator_frame(history, **indicator_args)
+        orders = run_strategy_backtest(
+            indicators, entry, exit_rules, dates, target, next_open=True, execution_account=account,
+        )
+        benchmark_open = next((i for i in range(len(dates)) if i not in partial_indices), None)
+        if benchmark_open is not None:
+            benchmark.enter(benchmark_open, history["Open"].iloc[benchmark_open])
+    except ValueError as error:
+        st.info(str(error))
+        return
+    except (RuntimeError, ArithmeticError, KeyError, TypeError, OSError):
+        st.info(f"暫時無法核對{exchange}原始日線或公司事件。")
+        return
+    distributions_by_path = {}
+    comparisons = []
+    for label, ledger in (("本次自訂策略", account), ("期初買進持有", benchmark)):
+        if stock_events:
+            ledger.finish_stock_distributions(end)
+        if settled_cash:
+            ledger.settle_at_period_end(end)
+        equity = ledger.equity(history["Close"])
+        peak = equity.cummax().clip(lower=costs[0])
+        summary = {
+            "模式": label, "期末台幣資產": round(equity.iloc[-1], 2),
+            "期末現金": round(float(ledger.cash), 2), "期末股數": ledger.shares,
+            "總報酬": f"{equity.iloc[-1]/costs[0]-1:+.2%}",
+            "最大回撤": f"{(equity/peak-1).min():.2%}", "不足一張筆數": len(ledger.declined),
+        }
+        if limits is not None:
+            summary["漲跌停未成交次數"] = sum("漲停" in item[2] or "跌停" in item[2] for item in ledger.restricted)
+        if check_pauses:
+            summary["停牌影響委託"] = sum("停牌" in item[2] or "暫停交易" in item[2] for item in ledger.restricted)
+        if settled_cash:
+            summary["期末未收交割款"] = round(float(ledger.outstanding_cash), 2)
+            summary["等候交割而略過"] = len(ledger.settlement_blocks)
+        if stock_events:
+            summary["期末待發放股數"] = ledger.pending_shares
+            summary["期末不足一張股數"] = ledger.shares % BOARD_LOT
+        if distributions is not None:
+            including, amounts = ledger.equity_with_distributions(history["Close"], distributions)
+            distributions_by_path[label] = amounts
+            peak_including = including.cummax().clip(lower=costs[0])
+            summary.update({
+                "股息權利（稅前 TWD）": format(sum(amounts.values()), ",.6f"),
+                "含息資產（TWD）": round(including.iloc[-1], 2),
+                "含息報酬": f"{including.iloc[-1] / costs[0] - 1:+.2%}",
+                "含息最大回撤": f"{(including / peak_including - 1).min():.2%}",
+            })
+        comparisons.append(summary)
+    st.dataframe(comparisons, hide_index=True, width="stretch")
+    if account.fills or account.declined or account.restricted:
+        with st.expander("查看整張成交及未成交紀錄"):
+            details = [{"日期": dates[i], "動作": side, "股數": quantity, "剩餘現金": round(cash, 2)}
+                       for i, side, quantity, _, cash in account.fills]
+            wait_days = set(account.settlement_blocks)
+            details += [{"日期": dates[i], "動作": "等候交割略過" if i in wait_days else "資金不足略過",
+                         "一張所需資金": round(required, 2),
+                         "剩餘現金": round(cash, 2)} for i, required, cash in account.declined]
+            details += [{"日期": dates[i], "動作": side, "未成交原因": reason}
+                        for i, side, reason in account.restricted]
+            st.dataframe(sorted(details, key=lambda row: row["日期"]), hide_index=True, width="stretch")
+    if orders.attrs.get("unfilled_signal"):
+        st.caption(f"期末仍有待處理的{orders.attrs['unfilled_signal']}訊號。")
+    st.caption(f"每張 1,000 股，不借款、不當沖。以{exchange}原始價格模擬，計入本次設定的費用與滑價。"
+               "期末依收盤價估值。逐筆撮合未納入。")
+    if distributions is not None:
+        st.caption("除息日前已持有的股數才列股息權利。股息按稅前金額計算且未再投入。"
+                   "遇到沒有日線的除息日，持倉沿用最後有效的收盤估值。")
+        if otc:
+            st.markdown(f"[櫃買中心除權除息計算結果表]({TPEX_DIVIDEND_PAGE})")
+        else:
+            st.markdown("[證交所除權除息計算結果表](https://www.twse.com.tw/zh/announcement/ex-right/twt49u.html)")
+        if distributions:
+            with st.expander("查看整張除息明細"):
+                st.dataframe([{
+                    "除息日": day.isoformat(), "每股股息（TWD）": format(value, "f"),
+                    **{label: format(amounts.get(pd.Timestamp(day), 0), "f")
+                       for label, amounts in distributions_by_path.items()},
+                } for day, value in sorted(distributions.items())], hide_index=True, width="stretch")
+    if stock_events:
+        st.caption("配股依除權日前已交付的股數計入。待發放股數以收盤價估值，"
+                   "發放日收盤後列入持倉，可在之後的整張賣出訊號成交。不足一張的股數留在帳本。"
+                   "畸零股折現採公告單價且元以下捨去，按新股發放日入帳。")
+        exchange_only = history.attrs.get("exchange_only_price_dates",())
+        if exchange_only:
+            st.caption("以下日期的第二來源未回傳價格，成交及估值採證交所原始日線。"
+                       + "、".join(day.isoformat() for day in exchange_only))
+        with st.expander("查看配股與畸零股折現"):
+            for day, event in sorted(stock_events.items()):
+                st.markdown(f"[{day} 發行公司公告]({event.source})")
+                st.caption(f"每千股配發 {event.stock_per_thousand:f} 股，新股發放日 {event.delivery_day}。")
+                st.dataframe([{"模式": label, "獲配股數": ledger.stock_rights.get(day,(0,0))[0],
+                               "畸零股折現（TWD）": int(ledger.stock_rights.get(day,(0,0))[1])}
+                              for label, ledger in (("本次自訂策略",account),("期初買進持有",benchmark))],
+                             hide_index=True, width="stretch")
+    if settled_cash:
+        st.caption("買進時先保留全額。賣出款於成交後第二個交割營業日計入已交割現金，"
+                   "可自之後的開盤再投入。資產含未收交割款。採保守現金口徑，未模擬券商款項互抵。")
+        st.markdown("[證交所款券交割作業](https://www.twse.com.tw/zh/clearing/clearing/operations.html)")
+    else:
+        st.caption("賣出款在成交後直接成為試算可用現金。")
+    if minimum_commission:
+        st.caption(f"每筆手續費取比例費用及最低手續費 NT$ {minimum_commission:,.2f} 的較高值。")
+    if check_pauses:
+        st.caption(f"整日停牌 {len(full_pauses)} 日、盤中或開收盤停牌 {len(partial_pauses)} 日。"
+                   "整日停牌保留空缺，原定停牌日的買單略過，待賣委託可在後續可成交日處理。"
+                   "當日有部分停牌時，日線無法重建撮合，試算略過當日成交。"
+                   f"股票期末估值採最後有效收盤（{dates[-1]}）。")
+        if full_pauses or partial_pauses:
+            with st.expander("查看停牌日期"):
+                st.dataframe([{"日期": day.isoformat(), "狀態": "整日停牌" if day in full_pauses else "部分交易時段停牌"}
+                              for day in sorted(full_pauses | partial_pauses)], hide_index=True, width="stretch")
+        if otc:
+            st.markdown("[櫃買中心暫停與恢復交易歷史資料](https://www.tpex.org.tw/zh-tw/announce/market/halt/historical.html)")
+        else:
+            st.markdown("[證交所暫停與恢復交易歷史資料](https://www.twse.com.tw/zh/trading/historical/twtawu.html)")
+    if otc:
+        if distributions is None:
+            st.caption("本次上櫃試算採價格報酬。")
+        st.caption("實際排隊撮合未納入上櫃試算。" if check_pauses else "尚未核對部分時段停牌及實際排隊撮合。")
+        if report.no_trade:
+            st.caption("官方行情無成交日已排除。" + "、".join(day.isoformat() for day in report.no_trade))
+    if limits is not None:
+        if report is not None:
+            st.caption(f"漲跌停資料由{exchange}逐日核對，共 {len(limits)} 個交易日。"
+                       f"查核完成 {report.observed_at.isoformat()}，資料指紋 {report.fingerprint}。")
+            if otc:
+                st.markdown(f"[櫃買中心上櫃股票行情]({TPEX_QUOTE_PAGE})")
+                prior_reports = {
+                    day: prior.isoformat() if prior else "依初次掛牌公告"
+                    for day, prior in zip(dates, report.previous_sessions, strict=True)
+                }
+                if report.listing_notice:
+                    st.markdown(f"[櫃買中心初次掛牌公告]({report.listing_notice.source})")
+            else:
+                st.markdown("[證交所股價升降幅度](https://www.twse.com.tw/zh/trading/delivery/twt84u.html)")
+            with st.expander("查看逐日漲跌停依據"):
+                st.dataframe([{
+                    "日期": day, "漲跌幅": "有限制" if upper is not None else "已核對首五日無限制",
+                    "漲停價": format(upper, "f") if upper is not None else None,
+                    "跌停價": format(lower, "f") if lower is not None else None,
+                    **({"前一交易日報表":prior_reports[day]} if otc else {}),
+                } for day, (upper, lower) in zip(dates, limits, strict=True)], hide_index=True, width="stretch")
+        else:
+            st.caption(f"漲跌停資料由使用者匯入，共 {len(limits)} 個交易日，檔案 SHA-256 {sha256(limit_content).hexdigest()}。")
+        st.caption("觸及漲停的買單略過，跌停賣單保留部位並於後續交易日開盤重試。滑價列入資金成本。")
+    else:
+        st.caption("未匯入漲跌停資料，本次整張試算未驗證漲跌停成交限制。")
+    if otc:
+        st.markdown("[櫃買中心上櫃交易制度](https://www.tpex.org.tw/zh-tw/mainboard/trading/rules/system.html)")
+    else:
+        st.markdown("[臺灣證券交易所交易制度](https://www.twse.com.tw/zh/products/system/trading.html)")
 
 
 def render_backtest(c_name, cfg, df_chart, explanation_style, grid_advice_metrics, is_tw_stock, selected_stock, selected_tf):
+    render_strategy_watches(st.session_state.get("auth_user"),selected_stock)
+    render_multi_symbol_study(st.session_state.get("auth_user"), selected_stock, is_tw_stock)
     st.markdown(f"### 🧪 【{c_name}】技術指標多空策略與動態停損回測器 (3.12 版)")
+    calendar_months = cfg.get("calendar_months")
+    chart_start = pd.Timestamp(df_chart.index[0])
+    if calendar_months:
+        chart_start = calendar_period_start(chart_start, calendar_months)
     conditions_tab, execution_tab = st.tabs(("期間與條件", "執行與結果"))
     with conditions_tab:
-        default_bt_start = pd.Timestamp(df_chart.index[0]).date()
+        default_bt_start = chart_start.date()
         default_bt_end = pd.Timestamp(df_chart.index[-1]).date()
         bt_date_selection = st.date_input(
             "本次回測資料起訖日",
@@ -332,30 +666,106 @@ def render_backtest(c_name, cfg, df_chart, explanation_style, grid_advice_metric
             st.caption("成本按每次買進／賣出分別估算；台股預設值可依券商折扣、標的與交易方式調整。")
 
         compare_execution = False
+        custom_timing = False
+        check_company_actions = False
+        check_board_lot = False
+        settled_cash = False
+        minimum_commission = 0.0
+        check_pauses = False
+        public_limits = False
+        board_dividends = False
+        stock_dividend_file = None
+        listing_notice_number = None
+        daily_limit_file = None
+        market_calendar = None
+        verify_daily_sessions = False
         if selected_tf == "1日":
-            compare_execution = st.checkbox("附加比較 MA5／MA20 的同日收盤與次日開盤成交", value=False)
+            if feature_enabled("GVI_BACKTEST_SESSION_COVERAGE"):
+                market_calendar = reference_market(selected_stock, is_tw_stock)
+                if market_calendar:
+                    verify_daily_sessions = st.checkbox(
+                        "核對交易日日線完整性", value=False,
+                        help=f"採用 {market_calendar[1]} 的參照日曆。缺日或尚未收盤時會暫停本次回測。"
+                    )
+            if feature_enabled("GVI_BACKTEST_COMPANY_ACTIONS"):
+                check_company_actions = st.checkbox("附加除權息與股息權利驗證",value=False)
+            if (is_tw_stock and selected_stock.endswith(".TW")
+                    and feature_enabled("GVI_BACKTEST_TWSE_BOARD_LOT")):
+                check_board_lot = st.checkbox(
+                    "附加台股整張委託試算（確認為每張 1,000 股的上市普通股）",
+                    value=False, key=f"bt_board_lot_{selected_stock}",
+                )
+                if check_board_lot:
+                    if feature_enabled("GVI_BACKTEST_TWSE_PAUSES"):
+                        check_pauses = st.checkbox("核對證交所暫停與恢復交易",
+                                                   key=f"bt_halt_dates_{selected_stock}")
+                    if feature_enabled("GVI_BACKTEST_TWSE_PUBLIC_LIMITS"):
+                        public_limits = st.checkbox("從證交所核對逐日漲跌停", key=f"bt_public_limits_{selected_stock}")
+                    if feature_enabled("GVI_BACKTEST_TWSE_DIVIDENDS"):
+                        board_dividends = st.checkbox("納入整張現金股息權利", key=f"bt_board_dividends_{selected_stock}")
+                        if board_dividends and feature_enabled("GVI_BACKTEST_TWSE_STOCK_DIVIDENDS"):
+                            stock_dividend_file = st.file_uploader(
+                                "股利配股公告 CSV（選填）", type=["csv"],
+                                key=f"bt_stock_dividends_{selected_stock}",
+                                help="請依發行公司的最終公告輸入。UTF-8 CSV 欄位為 "
+                                     + "、".join(ISSUER_FIELDS) + "。日期用 YYYY-MM-DD。",
+                            )
+                    if not public_limits:
+                        daily_limit_file = st.file_uploader(
+                            "逐日漲跌停 CSV（選填）", type=["csv"], key=f"bt_daily_limits_{selected_stock}",
+                            help="請匯入經授權資料中涵蓋本次期間的各交易日。"
+                                 "UTF-8 欄位為交易日、股票代號、漲跌幅狀態、漲停價、跌停價。"
+                                 "已核對停牌時，請排除整日停牌的日期。"
+                                 "日期用 YYYY-MM-DD，狀態為有限制或無漲跌幅限制。"
+                                 "無漲跌幅限制的價格欄留空。",
+                        )
+                    if feature_enabled("GVI_BACKTEST_SETTLEMENT_RESEARCH"):
+                        cash_column, fee_column = st.columns(2)
+                        settled_cash = cash_column.checkbox("只用已交割現金再投入",
+                            key=f"bt_settled_cash_{selected_stock}")
+                        minimum_commission = fee_column.number_input("每筆最低手續費（TWD）",
+                            min_value=0.0, value=0.0, step=1.0, key=f"bt_minimum_commission_{selected_stock}")
+            if (is_tw_stock and selected_stock.endswith(".TWO")
+                    and feature_enabled("GVI_BACKTEST_TPEX_BOARD_LOT")):
+                check_board_lot = st.checkbox(
+                    "附加上櫃整張委託試算（確認為每張 1,000 股的上櫃普通股）",
+                    value=False, key=f"bt_board_lot_{selected_stock}",
+                )
+                if check_board_lot:
+                    board_dividends = st.checkbox("核對上櫃現金股息權利", key=f"bt_board_dividends_{selected_stock}")
+                    if feature_enabled("GVI_BACKTEST_TPEX_LISTING_NOTICE"):
+                        listing_notice_number = st.text_input(
+                            "櫃買中心初次掛牌公文字號（選填）", max_chars=11,
+                            key=f"bt_tpex_listing_notice_{selected_stock}",
+                            help="若試算涵蓋適用首五個交易日無漲跌幅限制的初次上櫃期間，請填公告上的 11 位數字。",
+                        ).strip()
+                    if feature_enabled("GVI_BACKTEST_TPEX_PAUSES"):
+                        check_pauses = st.checkbox("核對櫃買中心暫停與恢復交易",
+                                                   key=f"bt_halt_dates_{selected_stock}")
+            if feature_enabled("GVI_BACKTEST_CUSTOM_EXECUTION_TIMING"):
+                choice = st.selectbox("附加成交時點比較", ("關閉","MA5／MA20","本次自訂條件"))
+                compare_execution = choice!="關閉"
+                custom_timing = choice=="本次自訂條件"
+            else:
+                compare_execution = st.checkbox("附加比較 MA5／MA20 的同日收盤與次日開盤成交", value=False)
             if compare_execution:
-                st.caption("使用相同日線、本金及費用。固定以 MA5／MA20 交叉進出，不套用自訂停損或停利。")
+                if custom_timing:
+                    st.caption("沿用本次自訂條件、本金及費用。收盤確認的訊號可在下一筆日線開盤模擬成交，"
+                               "盤中觸及的停損及停利依當日開盤價與價位門檻驗證。")
+                else:
+                    st.caption("使用相同日線、本金及費用，固定以 MA5／MA20 交叉進出。")
 
         if st.button(f"🚀 開始執行【{c_name}】全指標量化回測", type="primary", use_container_width=True, key="run_bt_btn"):
-            chart_start = pd.Timestamp(df_chart.index[0]).date()
             chart_end = pd.Timestamp(df_chart.index[-1]).date()
             requested_start = pd.Timestamp(bt_start_date)
             requested_end = pd.Timestamp(bt_end_date)
-            if bt_start_date < chart_start or bt_end_date > chart_end:
+            if bt_start_date < chart_start.date() or bt_end_date > chart_end:
                 try:
                     with st.spinner("正在下載您指定日期範圍的歷史 K 線資料…"):
-                        raw_backtest = yf.download(
-                            selected_stock,
-                            start=requested_start.strftime("%Y-%m-%d"),
-                            end=(requested_end + pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
-                            interval=cfg["i"], progress=False,
+                        raw_backtest = download_chart_history(
+                            selected_stock, cfg, start=requested_start, end=requested_end
                         )
-                    if isinstance(raw_backtest.columns, pd.MultiIndex):
-                        raw_backtest.columns = raw_backtest.columns.get_level_values(0)
-                    if not raw_backtest.empty and raw_backtest.index.tz is not None:
-                        raw_backtest.index = raw_backtest.index.tz_localize(None)
-                    if raw_backtest.empty:
+                    if raw_backtest is None:
                         df_backtest = df_chart.iloc[0:0].copy()
                         st.warning("資料來源沒有回傳這段期間的 K 線；請確認日期範圍或目前週期的歷史資料限制。")
                     else:
@@ -372,6 +782,36 @@ def render_backtest(c_name, cfg, df_chart, explanation_style, grid_advice_metric
                 df_backtest = _slice_history_for_date_range(
                     df_chart, bt_start_date, bt_end_date
                 )
+
+            if calendar_months:
+                period_starts = df_backtest.index.map(lambda date: calendar_period_start(date, calendar_months))
+                df_backtest = df_backtest.loc[period_starts >= requested_start]
+                st.caption("只採用日期範圍內已結束且每月都有有效資料的完整週期。")
+            if verify_daily_sessions:
+                tpex = market_calendar[0] == TPEX_MARKET
+                try:
+                    if tpex:
+                        coverage = check_tpex_daily_sessions(df_backtest.index,selected_stock,
+                                                            bt_start_date,bt_end_date)
+                        session_count = coverage.sessions
+                    else:
+                        session_count = check_daily_sessions(
+                            df_backtest.index, requested_start, requested_end, market_calendar[0]
+                        )
+                except ValueError as error:
+                    st.warning(f"交易日核對未通過。{error}")
+                    return
+                if tpex:
+                    st.caption(f"已比對櫃買指數與個股成交報表的 {session_count} 個交易日。"
+                               "委託限制及實際成交仍需查證。")
+                    with st.expander("櫃買交易日來源紀錄"):
+                        st.dataframe([
+                            {"月份":report.month.strftime("%Y-%m"),"來源":report.source,"SHA-256":report.sha256}
+                            for report in coverage.reports
+                        ],hide_index=True,column_config={"來源":st.column_config.LinkColumn("來源")})
+                else:
+                    st.caption(f"已核對 {market_calendar[1]} 參照日曆的 {session_count} 筆日線日期。"
+                               "個股停牌、委託限制及實際成交仍需查證。")
 
             if "分鐘" in selected_tf:
                 backtest_date_strings = df_backtest.index.strftime("%m-%d %H:%M").tolist()
@@ -439,12 +879,52 @@ def render_backtest(c_name, cfg, df_chart, explanation_style, grid_advice_metric
                 df_calc, df_trades, float(bt_initial_capital), float(bt_commission_pct),
                 float(bt_sell_tax_pct), float(bt_slippage_pct), selected_tf, is_tw_stock)
 
+            if check_company_actions:
+                _render_company_action_research(
+                    selected_stock,df_backtest.index,
+                    {"ma_entry_p":entry_ma_p,"ma_exit_p":exit_ma_p,
+                     "entry_ma_cross_pairs":entry_ma_cross_pairs,"exit_ma_cross_pairs":exit_ma_cross_pairs},
+                    entry_conds,exit_conds,float(bt_rr_multiple) if bt_rr_enabled else None,
+                    (float(bt_initial_capital),float(bt_commission_pct),float(bt_sell_tax_pct),float(bt_slippage_pct)),
+                    is_tw_stock,custom_timing,
+                )
+
+            if check_board_lot:
+                _render_board_lot_research(
+                    selected_stock, requested_start, requested_end,
+                    {"ma_entry_p": entry_ma_p, "ma_exit_p": exit_ma_p,
+                     "entry_ma_cross_pairs": entry_ma_cross_pairs, "exit_ma_cross_pairs": exit_ma_cross_pairs},
+                    entry_conds, exit_conds, float(bt_rr_multiple) if bt_rr_enabled else None,
+                    (float(bt_initial_capital), float(bt_commission_pct), float(bt_sell_tax_pct), float(bt_slippage_pct)),
+                    daily_limit_file.getvalue() if daily_limit_file is not None else None,
+                    settled_cash=settled_cash, minimum_commission=minimum_commission,
+                    check_pauses=check_pauses,
+                    public_limits=public_limits,
+                    check_dividends=board_dividends,
+                    listing_notice_number=listing_notice_number,
+                    stock_dividend_content=stock_dividend_file.getvalue() if stock_dividend_file is not None else None,
+                )
+
             if compare_execution:
-                st.markdown("#### MA5／MA20 成交時點比較")
+                st.markdown("#### 自訂策略成交時點比較" if custom_timing else "#### MA5／MA20 成交時點比較")
                 try:
-                    comparison = compare_ma_execution_timing(
-                        df_backtest, (bt_initial_capital, bt_commission_pct, bt_sell_tax_pct, bt_slippage_pct), is_tw_stock,
-                    )
+                    if custom_timing:
+                        next_trades = run_strategy_backtest(
+                            df_calc, entry_conds, exit_conds, backtest_date_strings,
+                            risk_reward_ratio=float(bt_rr_multiple) if bt_rr_enabled else None, next_open=True,
+                        )
+                        next_analysis = analyze_indicator_backtest(
+                            df_calc,next_trades,float(bt_initial_capital),float(bt_commission_pct),
+                            float(bt_sell_tax_pct),float(bt_slippage_pct),selected_tf,is_tw_stock,
+                        )
+                        if analysis is None or next_analysis is None:
+                            raise ValueError("日線收盤價有缺漏，無法完成兩種成交時點比較。")
+                        comparison = (("同日收盤",df_trades,analysis["strategy_metrics"]),
+                                      ("次日開盤",next_trades,next_analysis["strategy_metrics"]))
+                    else:
+                        comparison = compare_ma_execution_timing(
+                            df_backtest,(bt_initial_capital,bt_commission_pct,bt_sell_tax_pct,bt_slippage_pct),is_tw_stock,
+                        )
                 except ValueError as error:
                     st.info(str(error))
                 else:
@@ -463,6 +943,10 @@ def render_backtest(c_name, cfg, df_chart, explanation_style, grid_advice_metric
                         })
                     st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
                     st.caption("期末仍持有的部位按末日收盤估值，並估算賣出成本。末日訊號缺少下一根開盤時不成交。")
+                    if custom_timing and not next_trades.empty:
+                        with st.expander("查看次日開盤模式的成交與期末估值"):
+                            st.dataframe(next_trades.loc[:,~next_trades.columns.str.startswith("_")],
+                                         hide_index=True,width="stretch")
 
             if df_trades.empty:
                 st.info("這段期間沒有買賣訊號；下方仍會顯示策略資金變化，以及直接買進後持有的參考結果。")

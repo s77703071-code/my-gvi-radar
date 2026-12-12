@@ -1,0 +1,11 @@
+[Unit]
+Description=Zhengxu official Taiwan market close publication
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 14..19:04,34:00 Asia/Taipei
+Persistent=true
+AccuracySec=20s
+Unit=zhengxu-worker@taiwan-closes.service
+
+[Install]
+WantedBy=timers.target

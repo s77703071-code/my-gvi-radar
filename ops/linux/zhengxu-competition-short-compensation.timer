@@ -1,0 +1,11 @@
+[Unit]
+Description=Zhengxu simulated short competition intraday compensation
+
+[Timer]
+OnCalendar=*-*-* *:09,19,29,39,49,59:00 UTC
+Persistent=true
+AccuracySec=20s
+Unit=zhengxu-worker@competition-short-compensation.service
+
+[Install]
+WantedBy=timers.target

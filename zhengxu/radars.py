@@ -3,6 +3,9 @@
 import pandas as pd
 
 
+RADAR_THRESHOLDS = {"gvi":0.20,"momentum":80.0,"fcf":2.5,"peg":1.5}
+
+
 def calculate_gvi(price, book_value, roe):
     return (book_value / price) * ((1 + roe) ** 5)
 
@@ -23,7 +26,7 @@ def calculate_fcf_yield(free_cash_flow, market_cap):
 def score_gvi(value):
     if value is None:
         return None, "基本面資料不足，未評分。"
-    if value >= 0.20:
+    if value >= RADAR_THRESHOLDS["gvi"]:
         return (90 if value >= 0.35 else 75), (
             f"成長價值分數為 {value:.4f}，達到目前設定的價值研究門檻；尚未證明能帶來較佳績效。"
         )
@@ -33,7 +36,7 @@ def score_gvi(value):
 def score_momentum(value, window):
     if value is None:
         return None, "有效歷史收盤資料少於 50 根，動能值缺失且不納入評分。"
-    if value >= 80:
+    if value >= RADAR_THRESHOLDS["momentum"]:
         return (95 if value >= 95 else 85), (
             f"目前價格約在{window}可用最高收盤價的 {value:.1f}%，達到趨勢研究門檻。"
         )
@@ -44,20 +47,20 @@ def score_qarp(fcf_yield, peg):
     if fcf_yield is None or peg is None:
         return None, "自由現金流收益率或 PEG 資料不足，未評分。"
     detail = f"現金流收益參考為 {fcf_yield:.2f}%，成長估值參考為 {peg:.2f}"
-    if fcf_yield >= 2.5 and peg <= 1.5:
+    if fcf_yield >= RADAR_THRESHOLDS["fcf"] and peg <= RADAR_THRESHOLDS["peg"]:
         return 90, f"{detail}，兩項均達目前研究門檻。"
     return 45, f"{detail}；至少一項未達目前研究門檻。"
 
 
 def filter_radar_matches(rows, gvi, momentum, qarp):
     if gvi:
-        rows = rows[rows["gvi_raw"].notnull() & (rows["gvi_raw"] >= 0.20)]
+        rows = rows[rows["gvi_raw"].notnull() & (rows["gvi_raw"] >= RADAR_THRESHOLDS["gvi"])]
     if momentum:
-        rows = rows[rows["mo_raw"].notnull() & (rows["mo_raw"] >= 80.0)]
+        rows = rows[rows["mo_raw"].notnull() & (rows["mo_raw"] >= RADAR_THRESHOLDS["momentum"])]
     if qarp:
         rows = rows[
-            rows["fcf_raw"].notnull() & (rows["fcf_raw"] >= 2.5)
-            & rows["本益成長比(PEG)"].notnull() & (rows["本益成長比(PEG)"] <= 1.5)
+            rows["fcf_raw"].notnull() & (rows["fcf_raw"] >= RADAR_THRESHOLDS["fcf"])
+            & rows["本益成長比(PEG)"].notnull() & (rows["本益成長比(PEG)"] <= RADAR_THRESHOLDS["peg"])
         ]
     return rows
 

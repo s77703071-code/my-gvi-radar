@@ -1,0 +1,21 @@
+[Unit]
+Description=Zhengxu encrypted PostgreSQL snapshot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=zhengxu-backups
+StateDirectoryMode=0700
+EnvironmentFile=/etc/zhengxu/backups.env
+LoadCredential=backup-pgpass:/etc/zhengxu/backup.pgpass
+LoadCredential=backup-ca:/etc/zhengxu/backup-root-ca.crt
+WorkingDirectory=/opt/zhengxu/current
+ExecStart=/opt/zhengxu/current/.venv/bin/python -E -B -m zhengxu.backup_runner
+TimeoutStartSec=45min
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes

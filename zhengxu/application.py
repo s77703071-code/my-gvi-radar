@@ -19,16 +19,31 @@ from .administration import (
 )
 from .dividend import reset_dividend_source_cache
 from .foundation import AccountScope, failure_message, record_module_event, feature_enabled
-from .module_registry import DUAL_GRID_MODULE, MODULE_GROUPS
+from .grid_workspace import render_grid_workspace
+from .background_view import can_manage_background, render_background
+from .competition_view import render_competition
+from .community_view import render_community
+from .education_view import render_education
+from .member_benefits_view import render_member_benefits
+from .member_store_view import render_member_store
+from .module_registry import (BACKGROUND, COMMUNITY, COMPETITION, DUAL_GRID_MODULE, EDUCATION,
+                              GRID_GENERATOR, GRID_PAGE_KEY, GRID_PAGES, GRID_WORKSPACE, HEDGE, HISTORICAL_REPLAY,
+                              MEMBER_BENEFITS, MEMBER_STORE, MODULE_GROUPS, PAPER_TRADING, TRADE_JOURNAL)
+from .paper_view import render_paper
+from .platform_access_view import ROUTES, read_access, render_platform_access, show_if_allowed
+from .release_identity import source_fingerprint
 from .panel import (
     render_analysis,
 )
+from .replay_view import render_replay
 from .storage import (
     init_db,
 )
+from .trade_journal_view import render_trade_journal
 from .workbench import (
     _close_workbench_on_module_change,
     _open_workbench_module,
+    _render_hedge_workspace,
     _render_investment_workbench,
 )
 
@@ -47,12 +62,22 @@ def _render_platform_view(scope, target, render, *args):
 def run():
     st.set_page_config(page_title="正序｜投資研究與管理", layout="wide", page_icon="📈")
     reset_dividend_source_cache()
-    theme_path = Path(__file__).resolve().parents[1] / "assets" / "zhengxu.css"
+    root = Path(__file__).resolve().parents[1]
+    theme_path = root / "assets" / "zhengxu.css"
     if theme_path.is_file():
         st.markdown(
             f'<style class="zhengxu-theme">{theme_path.read_text(encoding="utf-8")}</style>',
             unsafe_allow_html=True,
         )
+    if st.query_params.get("version") == "1":
+        with st.sidebar.expander("應用程式版本", expanded=True):
+            try:
+                fingerprint = source_fingerprint(root)
+            except OSError:
+                st.warning("目前無法核對應用程式版本。")
+            else:
+                st.caption("應用程式原始碼指紋（SHA-256）")
+                st.code(fingerprint, language=None)
     init_db()
     auth_user = render_account_gate()
     try:
@@ -111,7 +136,67 @@ def run():
             st.session_state["module_access_open"] = True
             st.rerun()
 
+    access = read_access(auth_user)
+    if feature_enabled("GVI_PLATFORM_MODULE_ACCESS"):
+        can_manage = access and (access.get("global") is not None or access.get("delegated"))
+        if can_manage and st.session_state.get("platform_access_open") == scope:
+            if navigation.button("返回模組", key="platform_access_close"):
+                st.session_state.pop("platform_access_open")
+                st.rerun()
+            _render_platform_view(scope, "模組權限管理", render_platform_access, auth_user, access)
+            st.stop()
+        if can_manage and navigation.button("模組權限管理", key="platform_access_open_button"):
+            st.session_state["platform_access_open"] = scope
+            st.rerun()
+
     navigation.markdown("### 🧭 核心策略模組導航")
+    grid_workspace_enabled = feature_enabled("GVI_GRID_WORKSPACE")
+    if grid_workspace_enabled:
+        modules = {
+            (GRID_WORKSPACE if module == GRID_GENERATOR else module):category
+            for module,category in MODULE_GROUPS.items() if module not in GRID_PAGES[1:]
+        }
+        old_target = st.session_state.get("sidebar_strategy_selector")
+        if old_target in GRID_PAGES:
+            st.session_state[GRID_PAGE_KEY] = old_target
+            st.session_state["sidebar_strategy_selector"] = GRID_WORKSPACE
+    else:
+        modules = dict(MODULE_GROUPS)
+        if st.session_state.get("sidebar_strategy_selector") == GRID_WORKSPACE:
+            old_page = st.session_state.get(GRID_PAGE_KEY)
+            st.session_state["sidebar_strategy_selector"] = old_page if old_page in GRID_PAGES else GRID_GENERATOR
+    replay_enabled = feature_enabled("GVI_HISTORICAL_REPLAY")
+    paper_enabled = feature_enabled("GVI_PAPER_SIMULATION")
+    competition_enabled = feature_enabled("GVI_SIMULATION_COMPETITION")
+    benefits_enabled = feature_enabled("GVI_MEMBER_BENEFITS")
+    store_enabled = feature_enabled("GVI_MEMBER_STORE")
+    education_enabled = feature_enabled("GVI_EDUCATION")
+    community_enabled = feature_enabled("GVI_COMMUNITY")
+    hedge_enabled = feature_enabled("GVI_HEDGE_STUDY")
+    journal_enabled = feature_enabled("GVI_TRADE_JOURNAL")
+    background_enabled = feature_enabled("GVI_BACKGROUND_ADMIN") and can_manage_background(auth_user)
+    if paper_enabled:
+        modules[PAPER_TRADING] = "🎓 模擬與訓練"
+    if replay_enabled:
+        modules[HISTORICAL_REPLAY] = "🎓 模擬與訓練"
+    if competition_enabled:
+        modules[COMPETITION] = "🎓 模擬與訓練"
+    if benefits_enabled:
+        modules[MEMBER_BENEFITS] = "🎟️ 會員與活動"
+    if store_enabled:
+        modules[MEMBER_STORE] = "🎟️ 會員與活動"
+    if education_enabled:
+        modules[EDUCATION] = "🎓 模擬與訓練"
+    if community_enabled:
+        modules[COMMUNITY] = "💬 社群"
+    if hedge_enabled:
+        modules[HEDGE] = "🧰 策略研究"
+    if journal_enabled:
+        modules[TRADE_JOURNAL] = "🧭 投資組合"
+    if background_enabled:
+        modules[BACKGROUND] = "⚙️ 管理"
+    elif st.session_state.get("sidebar_strategy_selector") == BACKGROUND:
+        st.session_state.pop("sidebar_strategy_selector", None)
     workbench_open = st.session_state.get("workbench_open", not st.session_state.get("sidebar_strategy_selector"))
     if navigation.button("返回分析面板" if workbench_open else "投資工作台",
                          key="workbench_toggle", width="stretch"):
@@ -121,17 +206,17 @@ def run():
         st.rerun()
     selected_module = navigation.selectbox(
         "選擇要檢視的分析面板：",
-        options=list(MODULE_GROUPS),
+        options=list(modules),
         index=None,
         placeholder="選擇分析面板",
-        format_func=lambda module: f"{MODULE_GROUPS[module]}｜{module}",
+        format_func=lambda module: f"{modules[module]}｜{module}",
         key="sidebar_strategy_selector",
         on_change=_close_workbench_on_module_change,
     )
     with navigation.container(key="workbench_navigation"):
-        for group in dict.fromkeys(MODULE_GROUPS.values()):
-            with st.expander(group, expanded=not workbench_open and MODULE_GROUPS.get(selected_module) == group):
-                for index, (module, category) in enumerate(MODULE_GROUPS.items()):
+        for group in dict.fromkeys(modules.values()):
+            with st.expander(group, expanded=not workbench_open and modules.get(selected_module) == group):
+                for index, (module, category) in enumerate(modules.items()):
                     if category == group:
                         st.button(module, key=f"workbench_menu_{index}", width="stretch",
                                   type="primary" if not workbench_open and module == selected_module else "secondary",
@@ -149,6 +234,31 @@ def run():
         st.stop()
     if selected_module == DUAL_GRID_MODULE:
         _require_dual_grid_access(auth_user)
-    if selected_module in MODULE_GROUPS:
+    if selected_module in ROUTES and not show_if_allowed(access, ROUTES[selected_module]):
+        record_module_event(st.session_state, scope, selected_module, "未開放")
+        st.stop()
+    if replay_enabled and selected_module == HISTORICAL_REPLAY:
+        _render_platform_view(scope, selected_module, render_replay, scope, auth_user)
+    elif paper_enabled and selected_module == PAPER_TRADING:
+        _render_platform_view(scope, selected_module, render_paper, auth_user)
+    elif competition_enabled and selected_module == COMPETITION:
+        _render_platform_view(scope, selected_module, render_competition, auth_user)
+    elif benefits_enabled and selected_module == MEMBER_BENEFITS:
+        _render_platform_view(scope, selected_module, render_member_benefits, auth_user)
+    elif store_enabled and selected_module == MEMBER_STORE:
+        _render_platform_view(scope, selected_module, render_member_store, auth_user)
+    elif education_enabled and selected_module == EDUCATION:
+        _render_platform_view(scope, selected_module, render_education, auth_user)
+    elif community_enabled and selected_module == COMMUNITY:
+        _render_platform_view(scope, selected_module, render_community, auth_user)
+    elif background_enabled and selected_module == BACKGROUND:
+        _render_platform_view(scope, selected_module, render_background, auth_user)
+    elif hedge_enabled and selected_module == HEDGE:
+        _render_platform_view(scope, selected_module, _render_hedge_workspace, auth_user)
+    elif journal_enabled and selected_module == TRADE_JOURNAL:
+        _render_platform_view(scope, selected_module, render_trade_journal, auth_user)
+    elif grid_workspace_enabled and selected_module == GRID_WORKSPACE:
+        _render_platform_view(scope, selected_module, render_grid_workspace, auth_user, selected_stock, explanation_style)
+    elif selected_module in MODULE_GROUPS:
         _render_platform_view(scope, selected_module, render_analysis,
                               auth_user, selected_stock, selected_module, explanation_style)

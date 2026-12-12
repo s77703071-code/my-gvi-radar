@@ -10,7 +10,6 @@ import json
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-import streamlit.components.v1 as components
 
 from .backtest import (
     compute_kline_indicator_frame,
@@ -41,8 +40,16 @@ def _research_workspace_html(fig, user_id, ticker, label="個股 K 線與技術�
 
 
 def render_chart_workspace(fig, user_id, ticker, label="個股 K 線與技術指標"):
-    components.html(_research_workspace_html(fig, user_id, ticker, label),
-                    height=fig.layout.height + 165, scrolling=True)
+    st.iframe(
+        _research_workspace_html(fig, user_id, ticker, label),
+        alt=f"{label}互動圖表與繪圖工具",
+    )
+
+
+def daily_candlestick(prices, label):
+    return go.Candlestick(x=prices.index,open=prices["Open"],high=prices["High"],
+                          low=prices["Low"],close=prices["Close"],name=label,
+                          increasing_line_color="#d14a42",decreasing_line_color="#177957")
 
 
 def _render_legacy_marking_controls(auth_user, selected_stock, selected_tf):

@@ -1,0 +1,11 @@
+[Unit]
+Description=Zhengxu opt-in hedge grid risk watch
+
+[Timer]
+OnCalendar=*-*-* *:03,18,33,48:00 UTC
+Persistent=true
+AccuracySec=20s
+Unit=zhengxu-worker@hedge-grid-watch.service
+
+[Install]
+WantedBy=timers.target

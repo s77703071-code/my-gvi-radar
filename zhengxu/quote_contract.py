@@ -27,9 +27,13 @@ class MarketQuote:
     as_of: date | datetime | None = None
     currency: str | None = None
     retrieved_at: datetime | None = None
+    listing_market: str | None = None
+    published_at: datetime | None = None
 
     @property
     def market(self):
+        if self.listing_market is not None:
+            return self.listing_market
         if self.symbol.endswith(".TW"):
             return "TWSE"
         if self.symbol.endswith(".TWO"):
@@ -38,7 +42,7 @@ class MarketQuote:
 
     def __post_init__(self):
         if self.status is QuoteStatus.UNAVAILABLE:
-            if self.price is not None or self.as_of is not None or self.retrieved_at is not None:
+            if any(value is not None for value in (self.price, self.as_of, self.retrieved_at, self.published_at)):
                 raise ValueError("An unavailable quote cannot have observation values")
         elif (self.price is None or not self.price.is_finite() or self.price <= 0
               or self.as_of is None):

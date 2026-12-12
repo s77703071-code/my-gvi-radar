@@ -16,6 +16,7 @@ import streamlit.components.v1 as components
 
 from .accounts import (
     DUAL_GRID_SUPABASE_URL,
+    STAGING_SUPABASE_PROJECT_REF,
     _dual_grid_public_api_key,
     _supabase_auth_config,
 )
@@ -98,6 +99,13 @@ def _is_portfolio_pilot(account):
     return scope.matches_cloud(os.environ.get("GVI_PORTFOLIO_PILOT_UID", "").strip())
 
 
+STAGING_PORTFOLIO_READS = frozenset({
+    "read_imported_portfolio", "read_income_entries", "read_trade_entries",
+    "read_income_history", "read_trade_history",
+})
+STAGING_PORTFOLIO_URL = f"https://{STAGING_SUPABASE_PROJECT_REF}.supabase.co"
+
+
 def _portfolio_pilot_request(account, route, payload=None):
     token = account.get("access_token")
     if not isinstance(token, str) or not token.strip():
@@ -105,7 +113,13 @@ def _portfolio_pilot_request(account, route, payload=None):
     if not _is_portfolio_pilot(account):
         raise ServiceReadError(403)
     url, key = _supabase_auth_config()
-    if url != DUAL_GRID_SUPABASE_URL or not _dual_grid_public_api_key(key):
+    if url == DUAL_GRID_SUPABASE_URL:
+        valid_key = _dual_grid_public_api_key(key)
+    elif url == STAGING_PORTFOLIO_URL and payload is None and route in STAGING_PORTFOLIO_READS:
+        valid_key = _dual_grid_public_api_key(key, STAGING_SUPABASE_PROJECT_REF)
+    else:
+        valid_key = False
+    if not valid_key:
         raise ValueError("Portfolio pilot configuration")
     method = "GET" if payload is None else "POST"
     profile = "Accept-Profile" if payload is None else "Content-Profile"
@@ -545,10 +559,10 @@ def _pilot_activity_mode(account, kind, correction_enabled):
                     key=f"portfolio_cloud_{account['id']}_{kind}_mode", label_visibility="collapsed")
 
 
-def _render_pilot_income(account):
+def _render_pilot_income(account, *, read_only=False):
     st.markdown("#### 股息與利息")
     correction_enabled = feature_enabled("GVI_PORTFOLIO_PILOT_INCOME_CORRECTION")
-    mode = _pilot_activity_mode(account, "income", correction_enabled)
+    mode = "明細" if read_only else _pilot_activity_mode(account, "income", correction_enabled)
     if mode == "新增":
         _render_pilot_income_form(account)
         return
@@ -865,10 +879,10 @@ def _render_pilot_correction(account, rows, history, *, income=False):
                 st.rerun()
 
 
-def _render_pilot_trade(account):
+def _render_pilot_trade(account, *, read_only=False):
     st.markdown("#### 買賣成交明細")
     correction_enabled = feature_enabled("GVI_PORTFOLIO_PILOT_TRADE_CORRECTION")
-    mode = _pilot_activity_mode(account, "trade", correction_enabled)
+    mode = "明細" if read_only else _pilot_activity_mode(account, "trade", correction_enabled)
     if mode == "新增":
         _render_pilot_trade_form(account)
         return
@@ -949,6 +963,13 @@ def _render_portfolio_pilot(account, *, open_chart):
         st.error(failure_message(error, "暫時無法讀取雲端投資組合。請稍後再試，或切回原有投資組合。"))
         return
 
+    try:
+        read_only = _supabase_auth_config()[0] != DUAL_GRID_SUPABASE_URL
+    except RuntimeError:
+        read_only = True
+    if read_only:
+        st.caption("目前為唯讀模式，可查閱與匯出已儲存的資料。")
+
     scope = f"portfolio_cloud_{account['id']}"
     sections = ["持倉", "歷史快照"]
     income_enabled = feature_enabled("GVI_PORTFOLIO_PILOT_INCOME")
@@ -963,10 +984,10 @@ def _render_portfolio_pilot(account, *, open_chart):
     section = st.radio("雲端投資組合功能", sections, horizontal=True, key=f"{scope}_section")
 
     if section == "持倉":
-        _render_pilot_holdings(account, data, scope=scope, open_chart=open_chart)
+        _render_pilot_holdings(account, data, scope=scope, open_chart=open_chart, read_only=read_only)
     elif section == "歷史快照":
         st.markdown("#### 歷史快照")
-        if feature_enabled("GVI_PORTFOLIO_PILOT_SNAPSHOT"):
+        if not read_only and feature_enabled("GVI_PORTFOLIO_PILOT_SNAPSHOT"):
             _render_pilot_snapshot(account, data)
         if data["snapshots"]:
             labels = {**PILOT_SNAPSHOT_COLUMNS, "note": "備註"}
@@ -975,13 +996,13 @@ def _render_portfolio_pilot(account, *, open_chart):
         else:
             st.info("目前沒有歷史快照。")
     elif section == "股息與利息":
-        _render_pilot_income(account)
+        _render_pilot_income(account, read_only=read_only)
     elif section == "買賣成交":
-        _render_pilot_trade(account)
+        _render_pilot_trade(account, read_only=read_only)
     elif section == "成交與收入對帳":
         render_cash_activity(lambda: _read_pilot_cash_activity(account), scope=scope)
     else:
-        if feature_enabled("GVI_PORTFOLIO_PILOT_SETTINGS_WRITE"):
+        if not read_only and feature_enabled("GVI_PORTFOLIO_PILOT_SETTINGS_WRITE"):
             _render_pilot_settings_form(account, data)
         elif data["settings"] is not None:
             st.markdown("#### 配置與風險規則")
@@ -991,7 +1012,7 @@ def _render_portfolio_pilot(account, *, open_chart):
             st.info("目前沒有雲端配置。")
 
 
-def _render_pilot_holdings(account, data, *, scope, open_chart):
+def _render_pilot_holdings(account, data, *, scope, open_chart, read_only=False):
     actions = {
         label: renderer
         for label, flag, renderer in (
@@ -999,7 +1020,7 @@ def _render_pilot_holdings(account, data, *, scope, open_chart):
             ("修改持倉", "EDIT", _render_pilot_position_edit),
             ("刪除持倉", "DELETE", _render_pilot_position_delete),
         )
-        if feature_enabled(f"GVI_PORTFOLIO_PILOT_POSITION_{flag}")
+        if not read_only and feature_enabled(f"GVI_PORTFOLIO_PILOT_POSITION_{flag}")
     }
     if actions:
         mode = st.radio("持倉操作", ("查看持倉", *actions), horizontal=True, key=f"{scope}_holdings_mode")

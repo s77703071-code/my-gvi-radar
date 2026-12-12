@@ -1,27 +1,29 @@
 """Three-radar stock scanning controls and ranked results."""
 
-import numpy as np
+from dataclasses import replace
 import pandas as pd
 import sqlite3
 import streamlit as st
 import yfinance as yf
 
-from .radar_risk import evaluate_radar_risk, risk_status
+from .chart_quotes import download_chart_history
+from .edgar_financial_view import render_edgar_financials
+from .taiwan_financial_view import render_taiwan_financials
+from .taiwan_valuation_view import render_taiwan_valuation_history
+from .foundation import AccountScope, feature_enabled
+from .radar_research import RADAR_EVIDENCE_KEY, RADAR_HANDOFF_KEY, RADAR_NAMES, capture_radar
+from .radar_opportunities import explore_radar
+from .radar_factor_view import render_financial_study, render_momentum_study
+from .radar_watch_view import render_radar_watches
+from .radar_risk import RiskFinding, risk_status
+from .radar_scan import evaluate_radar_scan
 from .radars import (
-    calculate_fcf_yield,
-    calculate_gvi,
-    calculate_momentum,
     filter_radar_matches,
     rank_radar_matches,
 )
 
 from .chart_tools import (
     _format_optional_cell,
-)
-from .dividend import (
-    _finite_number,
-    _free_cash_flow_from_statements,
-    _peg_from_company_data,
 )
 from .market_data import (
     AUTO_TW_UNIVERSE,
@@ -30,16 +32,68 @@ from .market_data import (
     TRADER_WATCHLIST_DEFAULTS,
     calculate_chip_and_backtest,
     is_cache_valid,
-    parse_roe,
     signature_save_to_db,
 )
 from .storage import (
-    CACHE_TTL,
     DB_FILE,
 )
+from .research_ai import generate_content_with_retry
+from .research_handoff import open_research_with_evidence
+
+
+class RadarGeminiUnavailable(RuntimeError):
+    pass
+
+
+def _open_workflow_from_radar(scope, evidence):
+    open_research_with_evidence(st.session_state, RADAR_HANDOFF_KEY, scope, evidence)
+
+
+def _request_exploration(prompt, schema):
+    try:
+        key = str(st.secrets.get("GEMINI_API_KEY","")).strip()
+    except (KeyError,FileNotFoundError):
+        key = ""
+    if not key:
+        raise RadarGeminiUnavailable()
+    return generate_content_with_retry(prompt,key,response_schema=schema)
+
+
+def _render_scan_evidence(scope):
+    saved = st.session_state.get(RADAR_EVIDENCE_KEY)
+    if scope is None or not saved or saved[0] != scope or not saved[1]:
+        return
+    candidates = saved[1]
+    with st.expander("核對本次掃描的原始證據"):
+        selected = st.selectbox("本次掃描標的",tuple(candidates),key="workbench_radar_evidence_symbol")
+        evidence = candidates[selected]
+        st.write(evidence.decision)
+        st.dataframe([{"因子":name,"本次篩選":chosen,"結果":check}
+                      for name,chosen,check in zip(RADAR_NAMES,evidence.chosen,evidence.checks,strict=True)],
+                     hide_index=True)
+        if feature_enabled("GVI_RADAR_OPPORTUNITIES"):
+            tolerance = st.number_input("探索標籤的相對門檻差距（%）",0.0,10.0,0.0,step=0.5,
+                key="workbench_radar_tolerance",help="只用於「接近」或「正在形成」的研究解讀，原篩選門檻照常。")
+            if st.button("以 Gemini 探索本標的",key="workbench_radar_explore"):
+                try:
+                    label = explore_radar(evidence,tolerance,_request_exploration)
+                except RadarGeminiUnavailable:
+                    st.warning("目前未設定 Gemini，仍可查看程式判定。")
+                except ValueError:
+                    st.warning("本次分類未經程式核對，原篩選證據仍可查看。")
+                except Exception:
+                    st.warning("Gemini 暫時無法分析，原篩選證據仍可查看。")
+                else:
+                    evidence = replace(evidence,exploration=label,exploration_tolerance=tolerance)
+                    candidates[selected] = evidence
+        st.caption(evidence.evidence_text())
+        st.button("接續至研究工作流",key="workbench_radar_handoff_button",
+                  on_click=_open_workflow_from_radar,args=(scope,evidence))
 
 
 def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
+    account = st.session_state.get("auth_user")
+    scope = AccountScope.from_session(account) if account and feature_enabled("GVI_RADAR_WORKFLOW") else None
     st.markdown("---")
     st.markdown("### 🚀 華爾街機構級三核心策略雷達")
     scan_tab, watch_tab, validation_tab = st.tabs(("掃描與結果", "自訂觀察", "因子驗證"))
@@ -60,19 +114,29 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
         )
 
     with validation_tab:
+        momentum_study = feature_enabled("GVI_RADAR_FACTOR_STUDY")
         st.warning(
-            "這些門檻目前是研究假設，尚未證明具有穩定優勢。本版本沒有逐因子樣本外績效報告，選股分數不代表正期望值或買賣建議。"
+            "這些門檻目前是研究假設，尚未證明具有穩定優勢。選股分數僅反映目前資料與條件。"
         )
         validation_status = pd.DataFrame([
-            {"因子": "GVI", "驗證狀態": "未驗證", "資料限制": "目前只有當期 ROE／淨值，沒有歷史可得日期的財報快照。"},
-            {"因子": "動能", "驗證狀態": "未驗證", "資料限制": "可取歷史價格，但尚未執行獨立 walk-forward 樣本外比較。"},
-            {"因子": "QARP", "驗證狀態": "未驗證", "資料限制": "目前只有當期自由現金流／PEG，沒有歷史點時資料。"},
+            {"因子": "GVI", "驗證狀態": "可匯入歷史快照" if momentum_study else "未驗證",
+             "資料限制": "需要同幣別的歷史 ROE、每股淨值及原公告時點。"},
+            {"因子": "動能", "驗證狀態": "可執行歷史驗證" if momentum_study else "未驗證",
+             "資料限制": "目前指定的股票池及調整後日線，個別研究不代表全市場結果。"},
+            {"因子": "QARP", "驗證狀態": "可匯入歷史快照" if momentum_study else "未驗證",
+             "資料限制": "需要歷史自由現金流、市值、PEG 及當時可得日期。"},
         ])
         st.dataframe(validation_status, use_container_width=True, hide_index=True)
         st.caption(
             "有效比較需以相同股票池與期間，比較未加條件的基準組和逐一加入單一因子的組合；先鎖定參數，再用未參與調參的後段資料檢查超額報酬、回撤、換手與交易成本。"
             "缺少歷史點時財報時不會以當期基本面回填過去，避免前視偏誤。動能採最近最多 252 根所選週期 K 棒，切換時間軸會改變區間。"
         )
+        if momentum_study:
+            render_momentum_study()
+            render_financial_study()
+        render_edgar_financials(account)
+        render_taiwan_financials(account)
+        render_taiwan_valuation_history(account)
 
         st.info(
             "🧠 **三核心的市場心理讀法**\n\n"
@@ -83,6 +147,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
         )
 
     with watch_tab:
+        render_radar_watches(account)
         st.markdown("#### ✍️ 操盤手自訂觀察代碼掃描區")
         st.caption("每個欄位輸入一檔股票代碼。台股上市請加 .TW、上櫃請加 .TWO；美股輸入代碼即可。下方掃描結果沿用台股／美股核心池的明細欄位與策略評分方式。")
         watch_defaults = TRADER_WATCHLIST_DEFAULTS
@@ -99,7 +164,6 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             with watch_columns[watch_index % 3]:
                 watch_code = st.text_input(
                     f"觀察代碼 {watch_index + 1}",
-                    value=watch_defaults[watch_index],
                     placeholder="例如 2330.TW 或 NVDA",
                     key=f"trader_watch_ticker_{watch_index + 1}",
                 ).strip().upper()
@@ -195,11 +259,19 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
 
     def load_data_from_sqlite_and_render(filter_list, title, is_custom_mode=False):
         st.session_state["stock_screen_result"] = None
+        st.session_state.pop(RADAR_EVIDENCE_KEY,None)
+        captures = {}
         st.session_state.pop("stock_screen_selected_ticker", None)
         st.session_state.pop("stock_screen_results_table", None)
         if not any((strat_gvi, strat_momentum, strat_qarp)):
             st.info("請至少開啟一項研究條件，再執行掃描。")
             return
+        if scope is not None:
+            chosen = (strat_gvi,strat_momentum,strat_qarp)
+            missing = (RiskFinding("資料不足","原掃描未取得完整記錄。","三核心策略雷達"),)
+            captures.update((symbol,capture_radar(symbol,selected_tf,"待核對",chosen,(None,)*4,missing))
+                            for symbol in filter_list)
+            st.session_state[RADAR_EVIDENCE_KEY] = (scope,captures)
         conn = sqlite3.connect(DB_FILE)
         try: df_db = pd.read_sql_query("SELECT * FROM market_data", conn)
         except Exception: df_db = pd.DataFrame()
@@ -225,46 +297,27 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             t = row['ticker']
             try:
                 ch_name = STOCK_NAME_MAP.get(t, t)
-                df_hist = yf.download(t, period=cfg["p"], interval=cfg["i"], progress=False)
-                if isinstance(df_hist.columns, pd.MultiIndex): df_hist.columns = df_hist.columns.get_level_values(0)
-                if df_hist.index.tz is not None: df_hist.index = df_hist.index.tz_localize(None)
-                risk_history = df_hist.copy(deep=False)
-                df_hist = df_hist.dropna(subset=['Close', 'Volume']).copy()
-                L = len(df_hist)
-
-                close_today = float(row['close']) if (L == 0 or 'Close' not in df_hist.columns) else float(df_hist['Close'].to_numpy().flatten()[-1])
-                close_series = pd.to_numeric(df_hist['Close'], errors='coerce').dropna() if 'Close' in df_hist.columns else pd.Series(dtype=float)
-                momentum_value = calculate_momentum(close_today, close_series)
-                if momentum_value is None:
-                    momentum_value = np.nan
-
-                bv_val = float(row['book_value']) if (pd.notnull(row['book_value']) and float(row['book_value']) > 0) else None
-                roe_val = parse_roe(row['roe'])
-
-                gvi_live = calculate_gvi(close_today, bv_val, roe_val) if (close_today > 0 and bv_val is not None and roe_val is not None) else None
-
-                stock_obj = yf.Ticker(t)
-                info_obj = stock_obj.info if hasattr(stock_obj, 'info') and stock_obj.info else {}
-
-                fcf = _finite_number(info_obj.get('freeCashflow'))
-                fcf_basis = "yfinance 公司資料欄位"
-                if fcf is None:
-                    fcf, fcf_basis = _free_cash_flow_from_statements(stock_obj)
-                mcap = _finite_number(info_obj.get('marketCap')) or _finite_number(row.get('mcap'))
-                fcf_yield = calculate_fcf_yield(fcf, mcap)
-
-                peg_val, _peg_basis = _peg_from_company_data(info_obj)
-                risk_findings = evaluate_radar_risk(
-                    risk_history, timeframe=selected_tf, cache_updated=row.get("updated_at"),
-                    cache_ttl=CACHE_TTL, roe=roe_val, roe_source=row.get("roe_source") or "",
-                    free_cash_flow=fcf, fcf_source=fcf_basis, gvi=gvi_live,
-                    momentum=momentum_value, fcf_yield=fcf_yield, peg=peg_val,
+                if cfg.get("calendar_months"):
+                    df_hist = download_chart_history(t, cfg)
+                    if df_hist is None:
+                        df_hist = pd.DataFrame(columns=["Close", "Low", "Volume"], index=pd.DatetimeIndex([]))
+                else:
+                    df_hist = yf.download(t, period=cfg["p"], interval=cfg["i"], progress=False)
+                observation = evaluate_radar_scan(
+                    t, selected_tf, df_hist, row, yf.Ticker(t), (strat_gvi,strat_momentum,strat_qarp),
                 )
+                gvi_live,momentum_value,fcf_yield,peg_val = observation.evidence.values
+                risk_findings = observation.evidence.findings
+                df_hist, chip_status_text, _ = calculate_chip_and_backtest(t, observation.history, selected_tf)
+                if scope is not None:
+                    captures[t] = observation.evidence
 
-                df_hist, chip_status_text, _ = calculate_chip_and_backtest(t, df_hist, selected_tf)
-
+                price_label = "目前股價"
+                if cfg.get("calendar_months"):
+                    price_label = "期末或快取價格"
                 raw_portfolio.append({
-                    '股票代碼': t, '股票名稱': ch_name, '目前股價': close_today,
+                    "價格依據": observation.price_basis,
+                    '股票代碼': t, '股票名稱': ch_name, price_label: observation.price,
                     'GVI值': gvi_live,
                     '動能分數': momentum_value,
                     '自由現金流收益': fcf_yield,
@@ -302,6 +355,8 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             df_res['本益成長比(PEG)'] = df_res['本益成長比(PEG)'].apply(lambda x: f"{x:.2f}" if (pd.notnull(x) and x is not None) else "資料不足")
 
             cols = ['排名', '股票代碼', '股票名稱', '目前股價', '策略評分']
+            if cfg.get("calendar_months"):
+                cols[3:4] = ["期末或快取價格", "價格依據"]
             if strat_gvi: cols.append('GVI價值指標')
             if strat_momentum: cols.append('動能(創高距離)')
             if strat_qarp: cols.extend(['自由現金流收益率', '本益成長比(PEG)'])
@@ -337,3 +392,4 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             saved_screen_result = st.session_state.get("stock_screen_result")
             if isinstance(saved_screen_result, dict) and isinstance(saved_screen_result.get("view"), pd.DataFrame):
                 render_stock_screen_results(saved_screen_result["view"], saved_screen_result.get("title", "選股策略篩選結果"))
+        _render_scan_evidence(scope)

@@ -1,0 +1,11 @@
+[Unit]
+Description=Zhengxu simulated short live contest expense reconciliation
+
+[Timer]
+OnCalendar=*-*-* *:04,19,34,49:00 UTC
+Persistent=true
+AccuracySec=30s
+Unit=zhengxu-worker@competition-short-expenses.service
+
+[Install]
+WantedBy=timers.target

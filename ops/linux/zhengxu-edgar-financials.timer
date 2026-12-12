@@ -1,0 +1,11 @@
+[Unit]
+Description=Zhengxu SEC EDGAR financial refresh
+
+[Timer]
+OnCalendar=*-*-* *:11,26,41,56:00 UTC
+Persistent=true
+AccuracySec=20s
+Unit=zhengxu-worker@edgar-financials.service
+
+[Install]
+WantedBy=timers.target

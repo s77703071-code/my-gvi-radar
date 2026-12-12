@@ -12,12 +12,13 @@ import secrets
 import sqlite3
 import streamlit as st
 import time
+import unicodedata
 
 from .research_ai import (
     get_gmail_secret_values,
     send_gmail_report,
 )
-from .foundation import AccountScope
+from .foundation import AccountScope, cloud_identifier
 from .storage import (
     DB_FILE,
 )
@@ -63,12 +64,13 @@ def _supabase_auth_request(path, payload=None, access_token=None, method="POST")
         headers=headers,
         json=payload,
         timeout=20,
+        allow_redirects=False,
     )
     try:
         body = response.json()
     except Exception:
         body = {}
-    if response.status_code >= 400:
+    if not 200 <= response.status_code < 300:
         message = body.get("msg") or body.get("message") or body.get("error_description") or body.get("error")
         if response.status_code in (400, 401, 422):
             raise ValueError(str(message or "帳號或密碼不正確。"))
@@ -142,6 +144,7 @@ def _register_account(username, password, email):
 
 def _verify_account(email, password):
     """Authenticate with Supabase; login identifier is the registered email address."""
+    requested_at = time.time()
     try:
         result = _supabase_auth_request(
             "token?grant_type=password", {"email": email, "password": password}
@@ -150,6 +153,12 @@ def _verify_account(email, password):
         return None
     auth_user = result.get("user") or {}
     if not auth_user.get("id"):
+        return None
+    expires_at = result.get("expires_at")
+    expires_in = result.get("expires_in")
+    if type(expires_at) is not int or expires_at <= 0:
+        expires_at = requested_at + expires_in if type(expires_in) is int and expires_in > 0 else None
+    if expires_at is not None and expires_at <= time.time():
         return None
     try:
         user_id, username, user_email = _ensure_local_account(auth_user)
@@ -161,14 +170,59 @@ def _verify_account(email, password):
         "email": user_email,
         "supabase_user_id": str(auth_user["id"]),
         "access_token": result.get("access_token", ""),
+        "access_expires_at": expires_at,
+        "display_name": _profile_display_name(auth_user),
     }
+
+
+def _normalize_display_name(value):
+    if not isinstance(value, str):
+        raise ValueError("請輸入顯示名稱。")
+    name = unicodedata.normalize("NFC", value).strip()
+    if (not 1 <= len(name) <= 32
+            or not all(ch in " _-." or unicodedata.category(ch)[0] in ("L", "M", "N") for ch in name)
+            or not any(ch.isalnum() for ch in name)):
+        raise ValueError("顯示名稱需為 1 至 32 個字，可用文字、數字、空格、句點、連字號和底線。")
+    return name
+
+
+def _profile_display_name(auth_user):
+    metadata = auth_user.get("user_metadata")
+    try:
+        return _normalize_display_name(metadata.get("display_name")) if isinstance(metadata, dict) else None
+    except ValueError:
+        return None
+
+
+def read_own_auth_profile(account):
+    scope = AccountScope.from_session(account)
+    token = account.get("access_token")
+    if scope.cloud_id is None or not isinstance(token, str) or not token.strip():
+        raise RuntimeError("帳號狀態無法驗證。")
+    user = _supabase_auth_request("user", access_token=token, method="GET")
+    if not isinstance(user, dict) or cloud_identifier(user.get("id")) != scope.cloud_id or user.get("is_anonymous") is not False:
+        raise RuntimeError("帳號與登入憑證不符。")
+    return user
+
+
+def update_own_display_name(account, requested):
+    """Update display metadata after verifying that the token belongs to the current account."""
+    value = _normalize_display_name(requested)
+    user = read_own_auth_profile(account)
+    token = account["access_token"]
+    updated = _supabase_auth_request("user", {"data": {"display_name": value}}, access_token=token, method="PUT")
+    if (not isinstance(updated, dict) or cloud_identifier(updated.get("id")) != cloud_identifier(user["id"])
+            or _profile_display_name(updated) != value):
+        raise RuntimeError("目前無法確認顯示名稱已儲存。")
+    return value
 
 
 DUAL_GRID_PROJECT_REF = "aytlgxlbbetzxilyeuho"
 DUAL_GRID_SUPABASE_URL = f"https://{DUAL_GRID_PROJECT_REF}.supabase.co"
+STAGING_SUPABASE_PROJECT_REF = "hwvdfzqtsjeduorbvnpw"
 
 
-def _dual_grid_public_api_key(key):
+def _dual_grid_public_api_key(key, project_ref=DUAL_GRID_PROJECT_REF):
     if re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", key):
         return True
     if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", key):
@@ -179,7 +233,7 @@ def _dual_grid_public_api_key(key):
     except ValueError:
         return False
     return (isinstance(claims, dict) and claims.get("role") == "anon"
-            and claims.get("ref") == DUAL_GRID_PROJECT_REF)
+            and claims.get("ref") == project_ref)
 
 
 def _dual_grid_permission_request(account, route, payload=None):
@@ -194,7 +248,14 @@ def _dual_grid_permission_request(account, route, payload=None):
         url, key = _supabase_auth_config()
     except RuntimeError:
         return 0, None
-    if url != DUAL_GRID_SUPABASE_URL or not _dual_grid_public_api_key(key):
+    if url == DUAL_GRID_SUPABASE_URL:
+        project_ref = DUAL_GRID_PROJECT_REF
+    elif (url == f"https://{STAGING_SUPABASE_PROJECT_REF}.supabase.co"
+          and route == "read_module_access" and payload is None):
+        project_ref = STAGING_SUPABASE_PROJECT_REF
+    else:
+        return 0, None
+    if not _dual_grid_public_api_key(key, project_ref):
         return 0, None
 
     method = "GET" if payload is None else "POST"
