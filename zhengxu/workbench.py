@@ -15,8 +15,11 @@ import sqlite3
 import streamlit as st
 
 from .asset_state import build_asset_state
-from .chart_view import render_chart_workspace
-from .foundation import ACTIVITY_KEY, AccountScope, failure_message, module_events, feature_enabled
+from .chart_view import daily_candlestick, render_chart_workspace
+from .foundation import ACTIVITY_KEY, AccountScope, ServiceReadError, failure_message, module_events, feature_enabled
+from .hedge_view import render_hedge
+from .module_registry import DUAL_GRID_MODULE, EDUCATION, GRID_COMPARE, GRID_PAGE_KEY, GRID_PAGES, GRID_WORKSPACE
+from .notifications_view import render_notifications
 from .market_data import (
     WORKBENCH_INDEXES,
     _market_index_history,
@@ -39,7 +42,9 @@ from .portfolio import (
     _read_portfolio_pilot,
 )
 from .portfolio_research import format_twd, render_cash_valuation, valuation_total_label
+from .research_handoff import RESEARCH_WORKFLOW_TAB, WORKBENCH_TAB_KEY
 from .research_workflow_view import render_research_workflow
+from .simulation_api import request_simulation_rpc
 from .storage import (
     DB_FILE,
     _read_legacy_positions,
@@ -63,13 +68,16 @@ def _logout_account():
         if key in (
             "auth_user", "pending_recovery_email", "gemini_api_key_input",
             "openai_api_key_input", "openai_model_input", "sidebar_strategy_selector", "selected_stock_input",
-            "trader_backtest_history", "explanation_style_selector",
+            "trader_backtest_history", "explanation_style_selector", "inst_strategy_flow_streak",
         ) or key.startswith((
-            "port_", "portfolio_", "dual_grid_", "module_access_", "login_", "register_", "recovery_",
+            "port_", "portfolio_", "dual_grid_", "module_access_", "platform_access_", "login_", "register_", "recovery_",
             "password_reset_", "reset_", "finmind_user_token_",
             "finmind_token_ack_", "finmind_shared_ack_", "branch_data_source_", "broker_branch_ai_",
             "chip_branch_csv_last_",
-            "account_ai_report:", "ai_report_", "ai_provider_", "send_ai_report_email_",
+            "account_ai_report:", "account_ai_report_draft:", "account_ai_report_retry:",
+            "account_profile_", "account_research_export_", "account_membership_export_",
+            "account_trade_export_", "account_community_export_", "account_deletion_",
+            "ai_report_", "ai_provider_", "send_ai_report_email_",
             "stock_screen_",
             "workbench_", "trader_watchlist_", "trader_watch_ticker_", "observer_action_notice_",
         )):
@@ -90,6 +98,9 @@ def _close_workbench_on_module_change():
 
 def _open_workbench_module(module, cloud=False):
     _close_workbench_on_module_change()
+    if module in GRID_PAGES and feature_enabled("GVI_GRID_WORKSPACE"):
+        st.session_state[GRID_PAGE_KEY] = module
+        module = GRID_WORKSPACE
     st.session_state["sidebar_strategy_selector"] = module
     if cloud:
         st.session_state["portfolio_workbench_cloud"] = True
@@ -176,9 +187,7 @@ def _render_workbench_market_trend(account):
         candles = candles[(candles["High"] >= candles[["Open", "Close", "Low"]].max(axis=1))
                           & (candles["Low"] <= candles[["Open", "Close"]].min(axis=1))]
         if not candles.empty:
-            plot.add_trace(go.Candlestick(x=candles.index, open=candles["Open"], high=candles["High"],
-                                          low=candles["Low"], close=candles["Close"], name=label,
-                                          increasing_line_color="#d14a42", decreasing_line_color="#177957"))
+            plot.add_trace(daily_candlestick(candles,label))
     if not plot.data:
         plot.add_trace(go.Scatter(x=closes.index, y=closes, name=label, mode="lines+markers",
                                   line={"color": "#177957", "width": 2}))
@@ -255,19 +264,36 @@ def _render_workbench_recent_trades(account):
     st.caption("依成交日由新到舊，最多顯示 5 筆。完整歷史可在雲端投資組合查閱。")
 
 
-def _render_workbench_shortcuts(cloud):
+def _render_workbench_shortcuts(cloud, account):
     st.subheader("研究與策略")
     st.button("個股診斷與 AI 報告", key="workbench_ai", on_click=_open_workbench_module,
               args=("📊 彩色 K 線圖與成交量",), width="stretch")
     st.button("開啟三雷達", key="workbench_radar", on_click=_open_workbench_module,
               args=("🚀 華爾街機構級三核心策略雷達",), width="stretch")
-    st.button("開啟策略比較", key="workbench_compare", on_click=_open_workbench_module,
-              args=("⚖️ 網格／持有／定期定額比較",), width="stretch")
-    st.button("開啟雙策略網格", key="workbench_grid", on_click=_open_workbench_module,
-              args=("🧠 智慧型雙策略網格系統",), width="stretch")
+    if feature_enabled("GVI_GRID_WORKSPACE"):
+        st.button("開啟智慧網格交易",key="workbench_grid",on_click=_open_workbench_module,
+                  args=(GRID_WORKSPACE,),width="stretch")
+    else:
+        st.button("開啟策略比較", key="workbench_compare", on_click=_open_workbench_module,
+                  args=(GRID_COMPARE,), width="stretch")
+        st.button("開啟雙策略網格", key="workbench_grid", on_click=_open_workbench_module,
+                  args=(DUAL_GRID_MODULE,), width="stretch")
     st.button("開啟雲端投資組合" if cloud else "開啟投資組合",
               key="workbench_portfolio", on_click=_open_workbench_module,
               args=("🧭 投資組合理財", cloud), width="stretch")
+    if feature_enabled("GVI_EDUCATION"):
+        try:
+            progress = request_simulation_rpc(account, "gvi_education_summary", {})
+            total, completed = progress["total"], progress["completed"]
+            if type(total) is not int or type(completed) is not int or not 0 <= completed <= total:
+                raise ServiceReadError()
+        except (KeyError, TypeError, ServiceReadError, RuntimeError):
+            st.caption("學習進度暫時無法讀取。")
+        else:
+            if total:
+                st.progress(completed / total, text=f"學習進度 {completed}／{total} 課")
+        st.button("前往投資教育", key="workbench_education_link", on_click=_open_workbench_module,
+                  args=(EDUCATION,), width="stretch")
 
 
 def _render_workbench_research():
@@ -300,10 +326,12 @@ def _render_module_activity(account):
     } for item in events], hide_index=True, width="stretch")
 
 
-def _read_research_workflow_ledger(account, cloud):
+def _read_research_workflow_ledger(account, cloud, *, include_snapshots=False):
     if cloud:
         data = _read_portfolio_pilot(account)
-        return data["positions"], data["settings"], "雲端投資組合"
+        ledger = (data["positions"], data["settings"], "雲端投資組合")
+        return (*ledger, data["snapshots"]) if include_snapshots else ledger
+    snapshots = ()
     try:
         uri = Path(DB_FILE).resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as conn:
@@ -314,9 +342,24 @@ def _read_research_workflow_ledger(account, cloud):
                 "SELECT setting_key, setting_value FROM portfolio_user_settings WHERE user_id=?",
                 (owner,),
             ).fetchall())
+            if include_snapshots:
+                snapshots = tuple(dict(row) for row in conn.execute(
+                    "SELECT snapshot_date, total_value_twd FROM portfolio_snapshots WHERE user_id=? ORDER BY id",
+                    (owner,),
+                ))
     except sqlite3.Error as error:
         raise RuntimeError("Ledger temporarily unavailable") from error
-    return positions, settings, "原有投資組合"
+    ledger = (positions, settings, "原有投資組合")
+    return (*ledger, snapshots) if include_snapshots else ledger
+
+
+def read_grid_research_portfolio(account):
+    return _read_research_workflow_ledger(account,_is_portfolio_pilot(account),include_snapshots=True)
+
+
+def _render_hedge_workspace(account, *, grid=False, default_stock=""):
+    render_hedge(lambda: _read_research_workflow_ledger(account,_is_portfolio_pilot(account)),
+                 grid=grid,default_stock=default_stock,account=account)
 
 
 def _render_investment_workbench(account, explanation_style):
@@ -414,9 +457,12 @@ def _render_investment_workbench(account, explanation_style):
             labels.append("最近成交")
         show_workflow = os.environ.get("GVI_RESEARCH_WORKFLOW_PREVIEW", "1") == "1"
         if show_workflow:
-            labels.append("研究工作流")
+            labels.append(RESEARCH_WORKFLOW_TAB)
         labels.append("本次操作紀錄")
-        pages = st.tabs(labels)
+        show_notifications = feature_enabled("GVI_NOTIFICATIONS")
+        if show_notifications:
+            labels.append("通知")
+        pages = st.tabs(labels, key=WORKBENCH_TAB_KEY, on_change="rerun")
         with pages[0]:
             with st.container(border=True, key="workbench_card_assets"):
                 _render_workbench_portfolio_summary(account, cloud)
@@ -427,7 +473,7 @@ def _render_investment_workbench(account, explanation_style):
                 with market.container(border=True, key="workbench_card_market", height="stretch"):
                     _render_workbench_market_trend(account)
                 with research_tools.container(border=True, key="workbench_card_tools", height="stretch"):
-                    _render_workbench_shortcuts(cloud)
+                    _render_workbench_shortcuts(cloud, account)
         with pages[1]:
             with st.container(key="workbench_personal"):
                 watchlist, research = st.columns(2)
@@ -439,7 +485,10 @@ def _render_investment_workbench(account, explanation_style):
             with pages[2], st.container(border=True, key="workbench_card_trades"):
                 _render_workbench_recent_trades(account)
         if show_workflow:
-            with pages[-2]:
+            with pages[labels.index(RESEARCH_WORKFLOW_TAB)]:
                 render_research_workflow(account, lambda: _read_research_workflow_ledger(account, cloud))
-        with pages[-1]:
+        with pages[labels.index("本次操作紀錄")]:
             _render_module_activity(account)
+        if show_notifications:
+            with pages[labels.index("通知")]:
+                render_notifications(account, _open_workbench_module)

@@ -1,0 +1,11 @@
+[Unit]
+Description=Zhengxu opt-in cloud portfolio risk checks
+
+[Timer]
+OnCalendar=*-*-* *:04,09,14,19,24,29,34,39,44,49,54,59:00 UTC
+Persistent=true
+AccuracySec=20s
+Unit=zhengxu-worker@portfolio-risk.service
+
+[Install]
+WantedBy=timers.target

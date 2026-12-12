@@ -6,37 +6,15 @@ import pandas as pd
 from .dividend import (
     _finite_number,
 )
+from .strategy_signals import moving_average_crossed
 
 
-def run_ai_candidate_backtests(history, is_taiwan_stock):
-    """Compare the full built-in indicator strategy set using chronological holdout data."""
-    if history is None or history.empty:
-        no_data = "無法下載可用日線歷史資料，因此沒有進行策略回測，也不提供依回測條件產生的策略建議。"
-        return {"table": pd.DataFrame(), "best": None, "text": no_data, "advice": no_data}
-    frame = history.copy()
-    if isinstance(frame.columns, pd.MultiIndex):
-        frame.columns = frame.columns.get_level_values(0)
-    if getattr(frame.index, "tz", None) is not None:
-        frame.index = frame.index.tz_localize(None)
-    required = ["Open", "High", "Low", "Close", "Volume"]
-    if any(column not in frame.columns for column in required):
-        no_data = "日線資料缺少必要的開高低收或成交量欄位，沒有進行策略回測，也不提供依回測條件產生的策略建議。"
-        return {"table": pd.DataFrame(), "best": None, "text": no_data, "advice": no_data}
-    frame = frame[required].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
-    frame = frame.dropna(subset=required).sort_index()
-    frame = frame.loc[frame["Close"] > 0]
-    if len(frame) < 504:
-        return {
-            "table": pd.DataFrame(), "best": None,
-            "text": f"目前只有 {len(frame)} 筆有效日線（至少需要約 2 年資料），不足以分成前 70% 與後 30% 做基本樣本外比較。",
-            "advice": "目前有效日線不足以做樣本外檢查，因此不提供策略進場建議；請補足歷史資料或先觀察。",
-        }
+STRATEGY_ENGINE_VERSION = "holdout-1"
+STRATEGY_COLUMNS = ("Open", "High", "Low", "Close", "Volume")
 
-    split = int(len(frame) * 0.70)
-    indicator_frame = compute_kline_indicator_frame(frame)
-    fee = 0.1425 if is_taiwan_stock else 0.0
-    tax = 0.3 if is_taiwan_stock else 0.0
-    slip = 0.05
+
+def research_strategy_candidates():
+    """Return the rules used by the existing comparative strategy engine."""
     candidates = [
         {
             "name": "五線開花（MA5／10／20／60／120）",
@@ -190,168 +168,193 @@ def run_ai_candidate_backtests(history, is_taiwan_stock):
     }
     for candidate in candidates:
         candidate.setdefault("conditions", legacy_conditions.get(candidate["name"], "依該指標的交叉或門檻觸發；另套用風險控制。"))
+    return candidates
 
-    def score_period(part):
+
+def run_ai_candidate_backtests(history, is_taiwan_stock, *, capture_input=False):
+    """Select a candidate from earlier data and validate it on a later holdout."""
+    if history is None or history.empty:
+        no_data = "無法下載可用日線歷史資料，因此沒有進行策略回測，也不提供依回測條件產生的策略建議。"
+        return {"table": pd.DataFrame(), "best": None, "selected_candidate": None, "text": no_data, "advice": no_data}
+    frame = history.copy()
+    if isinstance(frame.columns, pd.MultiIndex):
+        frame.columns = frame.columns.get_level_values(0)
+    if getattr(frame.index, "tz", None) is not None:
+        frame.index = frame.index.tz_localize(None)
+    required = list(STRATEGY_COLUMNS)
+    if any(column not in frame.columns for column in required):
+        no_data = "日線資料缺少必要的開高低收或成交量欄位，沒有進行策略回測，也不提供依回測條件產生的策略建議。"
+        return {"table": pd.DataFrame(), "best": None, "selected_candidate": None, "text": no_data, "advice": no_data}
+    frame = frame[required].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+    frame = frame.dropna(subset=required).sort_index(kind="stable")
+    frame = frame.loc[frame["Close"] > 0]
+    frame = frame.loc[~frame.index.normalize().duplicated(keep="last")]
+    if len(frame) < 504:
+        return {
+            "table": pd.DataFrame(), "best": None, "selected_candidate": None,
+            "text": f"目前只有 {len(frame)} 筆有效日線（至少需要約 2 年資料），不足以按時間切分為前 70% 候選比較與後 30% 獨立驗證。",
+            "advice": "目前有效日線不足以做樣本外檢查，因此不提供策略進場建議；請補足歷史資料或先觀察。",
+        }
+
+    split = int(len(frame) * 0.70)
+    selection_frame = compute_kline_indicator_frame(frame.iloc[:split])
+    fee = 0.1425 if is_taiwan_stock else 0.0
+    tax = 0.3 if is_taiwan_stock else 0.0
+    slip = 0.05
+    candidates = research_strategy_candidates()
+
+    def score_period(part, candidate):
         dates = pd.DatetimeIndex(part.index).strftime("%Y-%m-%d").tolist()
-        trades = run_strategy_backtest(part, entry, exit_rules, dates, risk_reward_ratio=3.0)
+        trades = run_strategy_backtest(
+            part, candidate["entry"], candidate["exit"], dates, risk_reward_ratio=3.0
+        )
         analysis = analyze_indicator_backtest(part, trades, 100000.0, fee, tax, slip, "1日", is_taiwan_stock)
-        return analysis
+        metrics = analysis["strategy_metrics"]
+        return (
+            int(metrics["trade_count"]),
+            _finite_number(metrics["expectancy_pct"]),
+            _finite_number(metrics["profit_factor"]),
+            _finite_number(metrics["mdd"]),
+        )
+
+    def passes_thresholds(count, expectancy, profit_factor, drawdown):
+        return (
+            count >= 5 and expectancy is not None and expectancy > 0
+            and (profit_factor is None or profit_factor > 1.0)
+            and drawdown is not None and drawdown >= -0.30
+        )
 
     rows = []
+    selected = None
+    selected_rank = None
+    selected_row = None
     for candidate in candidates:
-        entry = candidate["entry"]
-        exit_rules = candidate["exit"]
-        train_part = indicator_frame.iloc[:split].copy()
-        # Retain the prior candle for crossover detection; it is pre-test data.
-        test_part = indicator_frame.iloc[max(0, split - 1):].copy()
-        train_result = score_period(train_part)
-        test_result = score_period(test_part)
-        full_dates = pd.DatetimeIndex(indicator_frame.index).strftime("%Y-%m-%d").tolist()
-        full_trades = run_strategy_backtest(
-            indicator_frame, entry, exit_rules, full_dates, risk_reward_ratio=3.0
+        count, expectancy, profit_factor, drawdown = score_period(selection_frame, candidate)
+        eligible = passes_thresholds(count, expectancy, profit_factor, drawdown)
+        row = {
+            "策略": candidate["name"],
+            "進出場條件": candidate["conditions"],
+            "前70%交易數": count,
+            "前70%平均每筆損益(%)": expectancy,
+            "前70%賺賠金額比": profit_factor,
+            "前70%最大回撤(%)": drawdown * 100 if drawdown is not None else None,
+            "候選挑選": "達門檻／未選定" if eligible else "未達挑選門檻",
+            "後30%交易數": None,
+            "後30%平均每筆損益(%)": None,
+            "後30%賺賠金額比": None,
+            "後30%最大回撤(%)": None,
+            "樣本外檢查": "未驗證",
+            "最新一根是否觸發": "未評估",
+            "投資方向提示": "觀望｜未取得獨立驗證結果。",
+        }
+        rows.append(row)
+        if eligible:
+            rank = (expectancy, drawdown)
+            if selected_rank is None or rank > selected_rank:
+                selected, selected_rank, selected_row = candidate, rank, row
+
+    best = None
+    recommendation = "前 70% 沒有策略符合挑選門檻，後 30% 保留，觀望並等待更多資料。"
+    advice = recommendation
+    if selected is not None:
+        name = selected["name"]
+        indicator_frame = compute_kline_indicator_frame(frame)
+        # The preceding candle is used for crossover detection. The engine starts at bar 1
+        # with no position, so validation trades and performance start inside the holdout.
+        holdout = indicator_frame.iloc[split - 1:]
+        count, expectancy, profit_factor, drawdown = score_period(holdout, selected)
+        passed = passes_thresholds(count, expectancy, profit_factor, drawdown)
+        dates = pd.DatetimeIndex(indicator_frame.index).strftime("%Y-%m-%d").tolist()
+        trades = run_strategy_backtest(
+            indicator_frame, selected["entry"], selected["exit"], dates, risk_reward_ratio=3.0
         )
         latest_triggered = bool(
-            not full_trades.empty
-            and "_entry_index" in full_trades.columns
-            and (pd.to_numeric(full_trades["_entry_index"], errors="coerce") == len(indicator_frame) - 1).any()
+            not trades.empty and (trades["_entry_index"] == len(indicator_frame) - 1).any()
         )
-        train = train_result["strategy_metrics"] if train_result else {}
-        test = test_result["strategy_metrics"] if test_result else {}
-        test_count = int(test.get("trade_count", 0) or 0)
-        test_expectancy = _finite_number(test.get("expectancy_pct"))
-        test_pf = _finite_number(test.get("profit_factor"))
-        test_mdd = _finite_number(test.get("mdd"))
-        passed = (
-            test_count >= 5 and test_expectancy is not None and test_expectancy > 0
-            and (test_pf is None or test_pf > 1.0)
-            and test_mdd is not None and test_mdd >= -0.30
-        )
-        rows.append({
-            "策略": candidate["name"],
-            "進出場條件": candidate.get("conditions", ""),
-            "前70%交易數": int(train.get("trade_count", 0) or 0),
-            "前70%平均每筆損益(%)": _finite_number(train.get("expectancy_pct")),
-            "後30%交易數": test_count,
-            "後30%平均每筆損益(%)": test_expectancy,
-            "後30%賺賠金額比": test_pf,
-            "後30%最大回撤(%)": test_mdd * 100.0 if test_mdd is not None else None,
-            "最新一根是否觸發": "有觸發" if latest_triggered else "未觸發",
-            "樣本外檢查": "通過初步門檻" if passed else "未通過／資料不足",
-            "_passed": passed,
-            "_latest_triggered": latest_triggered,
-        })
-    result_frame = pd.DataFrame(rows)
-    def candidate_direction(test_count, expectancy, profit_factor, max_drawdown, passed, latest_triggered):
-        """Turn each candidate's holdout evidence into a cautious investor-facing stance."""
-        if passed:
-            if latest_triggered:
-                return (
-                    "偏多觀察｜樣本外初步通過且最新資料觸發；先按風險規則驗證，"
-                    "不視為買進指令。"
-                )
-            return (
-                "中性觀望｜歷史樣本外初步通過，但最新資料未觸發；等待條件出現，"
-                "不提前進場。"
-            )
-
-        failed_checks = []
-        if test_count < 5:
-            failed_checks.append(f"樣本外僅 {test_count} 筆，交易數不足")
-        if expectancy is None:
-            failed_checks.append("成本後平均損益資料不足")
-        elif expectancy <= 0:
-            failed_checks.append("成本後平均每筆損益未為正")
-        if profit_factor is not None and profit_factor <= 1.0:
-            failed_checks.append("賺賠金額比未高於 1")
-        if max_drawdown is None:
-            failed_checks.append("最大回撤資料不足")
-        elif max_drawdown < -0.30:
-            failed_checks.append(f"最大回撤 {max_drawdown:.0%} 超過 30% 門檻")
-        reason_text = "；".join(failed_checks) if failed_checks else "未通過樣本外門檻"
-        return f"暫不採用｜{reason_text}；方向以觀望為主，不依此策略進場。"
-
-    result_frame["投資方向提示"] = [
-        candidate_direction(
-            int(row["後30%交易數"]),
-            _finite_number(row["後30%平均每筆損益(%)"]),
-            _finite_number(row["後30%賺賠金額比"]),
-            (_finite_number(row["後30%最大回撤(%)"]) / 100.0)
-            if _finite_number(row["後30%最大回撤(%)"]) is not None else None,
-            bool(row["_passed"]), bool(row["_latest_triggered"]),
-        )
-        for _, row in result_frame.iterrows()
-    ]
-    passed_rows = result_frame.loc[result_frame["_passed"]].copy()
-    if passed_rows.empty:
-        best = None
-        recommendation = "沒有策略同時通過樣本外交易數、成本後正期望、賺賠金額比及回撤門檻；本次不指定可執行策略，建議觀望或先用模擬交易。"
-        advice = (
-            "目前沒有任何內建指標策略通過樣本外檢查，因此不提供進場策略建議。即使最新一根 K 棒出現個別技術條件，"
-            "也不足以支持把它當成有效策略；先觀察、補充資料或用模擬交易，不要為了得到結論而放寬門檻。"
-        )
-    else:
-        currently_triggered_passed = passed_rows.loc[passed_rows["_latest_triggered"]]
-        recommendation_pool = currently_triggered_passed if not currently_triggered_passed.empty else passed_rows
-        best_row = recommendation_pool.sort_values(
-            ["後30%平均每筆損益(%)", "後30%最大回撤(%)"],
-            ascending=[False, False],
-        ).iloc[0]
-        best = str(best_row["策略"])
-        best_pf = _finite_number(best_row["後30%賺賠金額比"])
-        best_pf_text = f"{best_pf:.2f}" if best_pf is not None else "樣本外尚無虧損交易"
-        recommendation = (
-            f"初步通過門檻的策略為「{best}」；後 30% 樣本外平均每筆成本後損益 "
-            f"{best_row['後30%平均每筆損益(%)']:.2f}%、交易 {int(best_row['後30%交易數'])} 筆、"
-            f"賺賠金額比 {best_pf_text}、最大回撤 {best_row['後30%最大回撤(%)']:.2f}%。"
-        )
-        if bool(best_row.get("_latest_triggered", False)):
-            advice = (
-                f"優先列入進一步研究的是「{best}」：它達到本系統的樣本外初步門檻，且最新可用日線"
-                f"（{frame.index[-1]:%Y-%m-%d}）觸發了該策略的進場條件。這只代表條件同時成立，不是買進指令；"
-                "仍須核對資料日期、流動性、公司事件與風險承受度，並依回測中的停損與停利規則先做模擬或小額驗證。"
-            )
+        status = "通過初步門檻" if passed else "未通過／資料不足"
+        recommendation = f"前 70% 選定「{name}」，後 30% 獨立驗證{status}。"
+        if not passed:
+            advice = f"「{name}」的獨立驗證結果為{status}，暫不採用，以觀望為主。"
         else:
-            advice = (
-                f"「{best}」是樣本外表現相對較佳且通過初步門檻的研究候選，但最新可用日線"
-                f"（{frame.index[-1]:%Y-%m-%d}）尚未觸發其進場條件。建議列入觀察，等待規則訊號出現；"
-                "不要因歷史回測通過就提前追價或把它當成目前買進建議。"
-            )
-        other_passed = passed_rows.loc[passed_rows["策略"] != best, "策略"].astype(str).tolist()
-        if other_passed:
-            advice += " 其他通過初步門檻的候選策略：" + "、".join(other_passed[:5]) + ("等。" if len(other_passed) > 5 else "。")
-    period = f"{frame.index[0]:%Y-%m-%d} 至 {frame.index[-1]:%Y-%m-%d}；前70%訓練、後30%樣本外測試"
+            best = name
+            if latest_triggered:
+                advice = f"「{name}」通過初步獨立驗證，最新日線出現進場條件，可列入偏多觀察及進一步研究。"
+            else:
+                advice = f"「{name}」通過初步獨立驗證，最新日線尚未觸發進場條件，以觀望為主。"
+        selected_row.update({
+            "候選挑選": "已選定",
+            "後30%交易數": count,
+            "後30%平均每筆損益(%)": expectancy,
+            "後30%賺賠金額比": profit_factor,
+            "後30%最大回撤(%)": drawdown * 100 if drawdown is not None else None,
+            "樣本外檢查": status,
+            "最新一根是否觸發": "有觸發" if latest_triggered else "未觸發",
+            "投資方向提示": advice,
+        })
+
+    result_frame = pd.DataFrame(rows)
+    for column in ("後30%交易數", "後30%平均每筆損益(%)", "後30%賺賠金額比", "後30%最大回撤(%)"):
+        result_frame[column] = result_frame[column].astype("Int64" if column == "後30%交易數" else "Float64")
+
+    period = (
+        f"候選挑選前 70%（{frame.index[0]:%Y-%m-%d} 至 {frame.index[split - 1]:%Y-%m-%d}，{split} 筆）"
+        f"。獨立驗證後 30%（{frame.index[split]:%Y-%m-%d} 至 {frame.index[-1]:%Y-%m-%d}，{len(frame) - split} 筆）。"
+    )
     assumptions = (
         f"共 {len(frame)} 筆日線；成本假設：每邊手續費 {fee:.4f}%、賣出交易稅 {tax:.3f}%、每邊滑價 {slip:.2f}%；"
         + ("美股回測手續費與交易稅預設為 0，實際費用依券商、商品與交易方式而異，結果可能偏樂觀；請再用自訂回測填入實際費率。"
            if not is_taiwan_stock else "台股回測以一般個股費率估算；券商折扣與 ETF 等商品稅率可能不同，請依實際交易成本調整。")
         + "訊號在收盤資料確認並以同一根收盤價模擬成交，屬理想化假設；真實下單價格可能不同。"
+        "期末未平倉部位按最後收盤價估值，納入該段交易統計。"
         "回測逐項比較 MA20 突破與站穩、MA5／20 交叉、五線排列、KD、MACD、成交量、RSI、布林通道、BIAS、ATR、OBV、CCI、DMI／ADX 與 EMA12／26。"
         "各策略使用表列的明確進出場條件；指標週期採常用預設（RSI 14、布林 20、BIAS／CCI 20、ATR／ADX 14、成交量均線 20）。"
         "各策略套用固定停損 8%、移動停損 12%、預設風險報酬 1:3；ATR 候選另依進場時 ATR 設定 2 倍波動停損。"
-        "通過門檻為後段至少 5 筆交易、成本後平均單筆報酬大於 0、"
+        "挑選與驗證各自套用同一門檻，至少 5 筆交易、成本後平均單筆報酬大於 0、"
         "賺賠金額比大於 1（無虧損時不以缺值判失敗）且最大回撤不超過 30%。"
+        "先按前段成本後平均單筆損益排序，同分時優先選回撤較小者，再同分時依固定策略順序。"
+        "後段僅驗證這一個候選。驗證結果或最新訊號皆不會更換候選。"
     )
     def backtest_value(value, suffix=""):
         number = _finite_number(value)
         return f"{number:+.2f}{suffix}" if number is not None else "資料不足"
 
+    def metric_line(row, prefix):
+        profit_factor = row[f"{prefix}賺賠金額比"]
+        pf_text = f"{profit_factor:.2f}" if profit_factor is not None else "無虧損或資料不足"
+        return (
+            f"交易 {row[f'{prefix}交易數']} 筆，成本後平均每筆損益 "
+            f"{backtest_value(row[f'{prefix}平均每筆損益(%)'], '%')}，"
+            f"賺賠金額比 {pf_text}，最大回撤 {backtest_value(row[f'{prefix}最大回撤(%)'], '%')}。"
+        )
+
     strategy_lines = []
-    for _, row in result_frame.iterrows():
-        pf_value = _finite_number(row.get("後30%賺賠金額比"))
-        pf_text = f"{pf_value:.2f}" if pf_value is not None else "無虧損或資料不足"
+    for row in rows:
         strategy_lines.append(
-            f"- {row['策略']}｜條件：{row['進出場條件']}｜前段 {int(row['前70%交易數'])} 筆；後段 {int(row['後30%交易數'])} 筆；"
-            f"後段平均每筆損益 {backtest_value(row.get('後30%平均每筆損益(%)'), '%')}；"
-            f"賺賠金額比 {pf_text}；最大回撤 {backtest_value(row.get('後30%最大回撤(%)'), '%')}；"
-            f"最新資料日 {frame.index[-1]:%Y-%m-%d}：{row['最新一根是否觸發']}；"
-            f"{row['樣本外檢查']}。\n"
-            f"  🖍️ 畫線重點｜投資方向：{row['投資方向提示']}"
+            f"- {row['策略']}｜{row['進出場條件']}｜前段 {metric_line(row, '前70%')}"
+            f"｜{row['候選挑選']}｜後段{row['樣本外檢查']}。"
+        )
+    validation_text = "本次無選定候選，後段未執行驗證。"
+    if selected_row is not None:
+        validation_text = (
+            f"「{selected_row['策略']}」後段 {metric_line(selected_row, '後30%')}"
+            f"驗證結果為{selected_row['樣本外檢查']}。"
+            f"最新資料日 {frame.index[-1]:%Y-%m-%d}，訊號{selected_row['最新一根是否觸發']}。"
         )
     results_text = "\n".join(strategy_lines)
-    return {"table": result_frame.drop(columns=["_passed", "_latest_triggered"]), "best": best,
-            "text": f"回測期間：{period}\n{assumptions}\n各策略樣本外結果：\n{results_text}\n整體結論：{recommendation}",
-            "period": period, "assumptions": assumptions, "recommendation": recommendation,
-            "advice": advice}
+    return {
+        "table": result_frame,
+        "best": best,
+        "selected_candidate": selected["name"] if selected is not None else None,
+        "text": (
+            f"{period}\n{assumptions}\n前段候選比較\n{results_text}"
+            f"\n後段獨立驗證\n{validation_text}\n整體結論\n{recommendation}"
+        ),
+        "period": period,
+        "assumptions": assumptions,
+        "recommendation": recommendation,
+        "advice": advice,
+        **({"input_frame": frame} if capture_input else {}),
+    }
 
 
 def describe_backtest_conditions(entry_conds, exit_conds, risk_reward_ratio=None):
@@ -516,16 +519,7 @@ def _count_ma_cross_events(df, pairs, direction="golden"):
         )
         events = np.zeros(len(df), dtype=bool)
         if len(df) > 1:
-            valid = (
-                np.isfinite(fast_ma[:-1]) & np.isfinite(slow_ma[:-1])
-                & np.isfinite(fast_ma[1:]) & np.isfinite(slow_ma[1:])
-            )
-            if direction == "golden":
-                events[1:] = valid & (fast_ma[:-1] <= slow_ma[:-1]) & (fast_ma[1:] > slow_ma[1:])
-            elif direction == "death":
-                events[1:] = valid & (fast_ma[:-1] >= slow_ma[:-1]) & (fast_ma[1:] < slow_ma[1:])
-            else:
-                raise ValueError("direction must be 'golden' or 'death'")
+            events[1:] = moving_average_crossed(fast_ma[:-1],slow_ma[:-1],fast_ma[1:],slow_ma[1:],direction)
         counts.append((fast_period, slow_period, int(events.sum())))
     return counts
 
@@ -646,17 +640,20 @@ def compute_kline_indicator_frame(df, **indicator_kwargs):
     return frame
 
 def run_strategy_backtest(df_calc, entry_conds, exit_conds, date_chinese_list,
-                         risk_reward_ratio=None, *, next_open=False):
-    if next_open and any(exit_conds.get(key, 0) for key in (
+                         risk_reward_ratio=None, *, next_open=False, execution_account=None):
+    if execution_account is not None and not next_open:
+        raise ValueError("整張委託試算使用下一交易日開盤下單。")
+    protective_orders = next_open and any(exit_conds.get(key, 0) for key in (
         "stop_loss_pct", "trailing_stop_pct", "atr_stop_multiple",
-    )):
-        raise ValueError("次日開盤比較僅適用收盤確認的指標訊號。")
+    ))
     trades = []
     unfilled_signal = None
+    pending_sale = None
     position = False
     entry_price = 0.0
     entry_date = ""
     entry_index = None
+    entry_signal_index = None
     highest_price = 0.0
     initial_stop_price = None
     take_profit_price = None
@@ -737,8 +734,40 @@ def run_strategy_backtest(df_calc, entry_conds, exit_conds, date_chinese_list,
             raise ValueError(f"{date_chinese_list[index]} 缺少有效開盤價，無法完成次日開盤比較。")
         return opening
 
+    def record_exit(exit_index, exit_price, reasons, signal_index):
+        pnl_pct = (exit_price / entry_price - 1) * 100.0
+        trades.append({
+            '買進日期': entry_date,
+            '買進價格 (元)': round(entry_price, 2),
+            '初始停損參考價 (元)': round(initial_stop_price, 2) if initial_stop_price is not None else None,
+            '目標停利價 (元)': round(take_profit_price, 2) if take_profit_price is not None else None,
+            '設定風險報酬比': f"1:{risk_ratio:g}" if take_profit_price is not None else None,
+            '賣出日期': date_chinese_list[exit_index],
+            '賣出價格 (元)': round(exit_price, 2),
+            '平倉報酬率 (%)': round(pnl_pct, 2),
+            '離場觸發原因': " | ".join(reasons),
+            '持有K棒數': max(0, exit_index - entry_index),
+            '_entry_index': entry_index,
+            '_exit_index': exit_index,
+            '_entry_fill_price': entry_price,
+            '_exit_fill_price': exit_price,
+        })
+        if next_open:
+            trades[-1].update({"買進訊號日": date_chinese_list[entry_signal_index],
+                               "離場觸發日": date_chinese_list[signal_index]})
+
     for i in range(1, len(df_calc)):
         fill_index = i + int(next_open)
+        if pending_sale is not None:
+            next_attempt, original_signal, original_reasons = pending_sale
+            if i < next_attempt:
+                continue
+            opening = execution_price(i)
+            if not execution_account.exit(i, opening):
+                continue
+            record_exit(i, opening, original_reasons + ["交易限制解除後首次可模擬成交的開盤"], original_signal)
+            pending_sale = None
+            position = False
         if not position:
             buy_checks = []
 
@@ -753,11 +782,7 @@ def run_strategy_backtest(df_calc, entry_conds, exit_conds, date_chinese_list,
             for fast_period, slow_period in entry_ma_cross_pairs:
                 fast_ma = cross_ma_values[fast_period]
                 slow_ma = cross_ma_values[slow_period]
-                buy_checks.append(
-                    np.isfinite(fast_ma[i-1]) and np.isfinite(slow_ma[i-1])
-                    and np.isfinite(fast_ma[i]) and np.isfinite(slow_ma[i])
-                    and fast_ma[i-1] <= slow_ma[i-1] and fast_ma[i] > slow_ma[i]
-                )
+                buy_checks.append(moving_average_crossed(fast_ma[i-1],slow_ma[i-1],fast_ma[i],slow_ma[i],"golden"))
 
             if entry_conds['kd_mode'] == '黃金交叉':
                 buy_checks.append(k_arr[i-1] <= d_arr[i-1] and k_arr[i] > d_arr[i])
@@ -817,12 +842,14 @@ def run_strategy_backtest(df_calc, entry_conds, exit_conds, date_chinese_list,
                 if fill_index >= len(df_calc):
                     unfilled_signal = "買進"
                     break
-                position = True
                 entry_price = execution_price(fill_index)
+                if execution_account is not None and not execution_account.enter(fill_index, entry_price):
+                    continue
+                position = True
                 entry_date = date_chinese_list[fill_index]
                 entry_index = fill_index
-                # The entry is modeled at the close, so earlier highs from
-                # that same candle are not part of the position's trailing peak.
+                entry_signal_index = i
+                # Start the trailing peak at the actual fill.
                 highest_price = entry_price
                 # Lock the initial risk at entry. If both percentage stops are
                 # enabled, use the closer price stop (the smaller loss distance).
@@ -832,6 +859,10 @@ def run_strategy_backtest(df_calc, entry_conds, exit_conds, date_chinese_list,
                 ]
                 atr_multiple_for_risk = float(exit_conds.get('atr_stop_multiple', 0.0) or 0.0)
                 entry_atr_for_risk = atr_arr[i] if i < len(atr_arr) else np.nan
+                if next_open and atr_multiple_for_risk > 0 and (
+                    not np.isfinite(entry_atr_for_risk) or entry_atr_for_risk<=0
+                ):
+                    raise ValueError(f"{date_chinese_list[i]} 缺少訊號日 ATR，無法驗證次日開盤後的保護條件。")
                 if atr_multiple_for_risk > 0 and np.isfinite(entry_atr_for_risk) and entry_price > 0:
                     configured_risk_pcts.append(
                         float(entry_atr_for_risk) * atr_multiple_for_risk / entry_price * 100.0
@@ -864,7 +895,8 @@ def run_strategy_backtest(df_calc, entry_conds, exit_conds, date_chinese_list,
                     stop_hits.append((trail_price, exit_reasons[-1]))
 
             atr_stop_multiple = float(exit_conds.get('atr_stop_multiple', 0.0) or 0.0)
-            entry_atr_value = float(atr_arr[entry_index]) if entry_index is not None and np.isfinite(atr_arr[entry_index]) else np.nan
+            atr_index = entry_signal_index if next_open else entry_index
+            entry_atr_value = float(atr_arr[atr_index]) if atr_index is not None and np.isfinite(atr_arr[atr_index]) else np.nan
             if atr_stop_multiple > 0 and np.isfinite(entry_atr_value):
                 atr_stop_price = entry_price - entry_atr_value * atr_stop_multiple
                 if atr_stop_price > 0 and (lows[i] <= atr_stop_price or closes[i] <= atr_stop_price):
@@ -878,11 +910,7 @@ def run_strategy_backtest(df_calc, entry_conds, exit_conds, date_chinese_list,
             for fast_period, slow_period in exit_ma_cross_pairs:
                 fast_ma = cross_ma_values[fast_period]
                 slow_ma = cross_ma_values[slow_period]
-                if (
-                    np.isfinite(fast_ma[i-1]) and np.isfinite(slow_ma[i-1])
-                    and np.isfinite(fast_ma[i]) and np.isfinite(slow_ma[i])
-                    and fast_ma[i-1] >= slow_ma[i-1] and fast_ma[i] < slow_ma[i]
-                ):
+                if moving_average_crossed(fast_ma[i-1],slow_ma[i-1],fast_ma[i],slow_ma[i],"death"):
                     exit_reasons.append(
                         f"均線死亡交叉 MA{fast_period}/MA{slow_period}"
                     )
@@ -951,8 +979,20 @@ def run_strategy_backtest(df_calc, entry_conds, exit_conds, date_chinese_list,
             target_hit = take_profit_price is not None and (
                 float(highs[i]) >= take_profit_price or float(closes[i]) >= take_profit_price
             )
+            exit_index = fill_index
+            if protective_orders:
+                opening = execution_price(i)
+                if (any(_finite_number(price) is None or price<=0 for price in (highs[i],lows[i],closes[i]))
+                        or lows[i]>min(opening,closes[i]) or highs[i]<max(opening,closes[i])):
+                    raise ValueError(f"{date_chinese_list[i]} 缺少停損與停利所需的有效日線。")
+                if target_hit and opening >= take_profit_price:
+                    stop_hits = []
             if stop_hits:
-                if take_profit_price is not None:
+                if protective_orders:
+                    stop_level = max(level for level,_ in stop_hits)
+                    exit_price, exit_index = min(opening,stop_level), i
+                    exit_reasons = [reason for _,reason in stop_hits]
+                elif take_profit_price is not None:
                     # If a daily bar crosses both a stop and target, use the
                     # stop first because OHLC data cannot reveal intraday order.
                     # A gap through a stop is modeled at the opening price.
@@ -965,8 +1005,10 @@ def run_strategy_backtest(df_calc, entry_conds, exit_conds, date_chinese_list,
                     exit_price = float(closes[i])
             elif target_hit:
                 # A favorable gap through the target is modeled at the open.
-                opening_price = _finite_number(opens[i]) or float(closes[i])
+                opening_price = opening if protective_orders else (_finite_number(opens[i]) or float(closes[i]))
                 exit_price = max(opening_price, float(take_profit_price))
+                if protective_orders:
+                    exit_index = i
                 exit_reasons = [
                     f"達成風險報酬停利目標（1:{risk_ratio:g}）"
                 ]
@@ -984,25 +1026,22 @@ def run_strategy_backtest(df_calc, entry_conds, exit_conds, date_chinese_list,
             if stop_hits and target_hit:
                 exit_reasons.append("同根資料也觸及停利目標，依保守方式先計停損")
             if stop_hits or target_hit or exit_reasons:
-                exit_date = date_chinese_list[fill_index]
-                pnl_pct = ((exit_price - entry_price) / entry_price) * 100.0
-                trades.append({
-                    '買進日期': entry_date,
-                    '買進價格 (元)': round(entry_price, 2),
-                    '初始停損參考價 (元)': round(initial_stop_price, 2) if initial_stop_price is not None else None,
-                    '目標停利價 (元)': round(take_profit_price, 2) if take_profit_price is not None else None,
-                    '設定風險報酬比': f"1:{risk_ratio:g}" if take_profit_price is not None else None,
-                    '賣出日期': exit_date,
-                    '賣出價格 (元)': round(exit_price, 2),
-                    '平倉報酬率 (%)': round(pnl_pct, 2),
-                    '離場觸發原因': " | ".join(exit_reasons),
-                    '持有K棒數': max(0, fill_index - entry_index),
-                    '_entry_index': entry_index,
-                    '_exit_index': fill_index,
-                    '_entry_fill_price': entry_price,
-                    '_exit_fill_price': exit_price,
-                })
+                if execution_account is not None:
+                    if exit_index == entry_index:
+                        if fill_index >= len(df_calc):
+                            unfilled_signal = "賣出"
+                            break
+                        exit_index = fill_index
+                        exit_price = execution_price(exit_index)
+                        exit_reasons.append("當日買入不當沖，順延至下一交易日開盤")
+                    if not execution_account.exit(exit_index, exit_price):
+                        pending_sale = (exit_index + 1, i, exit_reasons)
+                        continue
+                record_exit(exit_index, exit_price, exit_reasons, i)
                 position = False
+
+    if pending_sale is not None:
+        unfilled_signal = "賣出"
 
     # Include a still-open position at the final close so the reported result
     # and exposure do not silently omit its unrealized gain or loss.
@@ -1026,6 +1065,10 @@ def run_strategy_backtest(df_calc, entry_conds, exit_conds, date_chinese_list,
             '_entry_fill_price': entry_price,
             '_exit_fill_price': exit_price,
         })
+        if next_open:
+            sell_signal_index = pending_sale[1] if pending_sale is not None else exit_index
+            trades[-1].update({"買進訊號日":date_chinese_list[entry_signal_index],
+                               "離場觸發日":date_chinese_list[sell_signal_index] if unfilled_signal=="賣出" else None})
 
     ledger = pd.DataFrame(trades)
     if next_open:
@@ -1075,7 +1118,7 @@ def _annualization_bars(timeframe_name, is_taiwan_stock):
 
 def analyze_indicator_backtest(df_calc, trades, initial_capital, commission_pct,
                                sell_tax_pct, slippage_pct, timeframe_name,
-                               is_taiwan_stock):
+                               is_taiwan_stock, *, benchmark_entry_price=None):
     """Build a marked-to-market equity curve and comparable buy-and-hold metrics."""
     if df_calc is None or df_calc.empty or 'Close' not in df_calc.columns:
         return None
@@ -1159,6 +1202,11 @@ def analyze_indicator_backtest(df_calc, trades, initial_capital, commission_pct,
 
     benchmark_factors = np.ones(n, dtype=float)
     benchmark_factors[0] *= entry_fee_factor
+    if benchmark_entry_price is not None:
+        first_fill = _finite_number(benchmark_entry_price)
+        if first_fill is None or first_fill <= 0:
+            raise ValueError("買進持有基準缺少有效期初成交價。")
+        benchmark_factors[0] *= price[0] / first_fill
     for i in range(1, n):
         benchmark_factors[i] *= price[i] / price[i - 1]
     benchmark_factors[-1] *= exit_fee_factor

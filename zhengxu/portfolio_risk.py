@@ -2,7 +2,8 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, localcontext
+import re
 from zoneinfo import ZoneInfo
 
 from .asset_state import ledger_number
@@ -15,6 +16,8 @@ ALLOCATION_TARGETS = {
 }
 DRAWDOWN_KEYS = ("drawdown_warning_pct", "drawdown_review_pct", "drawdown_limit_pct")
 TAIPEI = ZoneInfo("Asia/Taipei")
+SCENARIO_VERSION = "1"
+SCENARIO_ASSETS = ("股票", "債券")
 
 
 @dataclass(frozen=True)
@@ -66,7 +69,7 @@ class SnapshotRisk:
     deepest_drawdown: Decimal
 
 
-def snapshot_risk(snapshots):
+def observed_snapshot_values(snapshots):
     if snapshots is None:
         raise ValueError("Snapshot source unavailable")
     series = {}
@@ -77,13 +80,23 @@ def snapshot_risk(snapshots):
         if stamp in series or value is None or value < 0:
             raise ValueError("Invalid snapshot history")
         series[stamp] = value
+    return tuple(sorted(series.items()))
+
+
+def snapshot_risk(snapshots, *, observed_at=None):
+    series = observed_snapshot_values(snapshots)
+    cutoff = datetime.now(TAIPEI) if observed_at is None else observed_at
+    if cutoff.utcoffset() is None:
+        raise ValueError("Snapshot cutoff requires a time zone")
+    if series and series[-1][0] > cutoff:
+        raise ValueError("Snapshot history includes a future observation")
     if len(series) < 2:
         return None
 
     peak = Decimal(0)
     deepest = Decimal(0)
     current = None
-    for stamp, value in sorted(series.items()):
+    for stamp, value in series:
         peak = max(peak, value)
         if peak:
             current = (peak - value) / peak * 100
@@ -104,3 +117,41 @@ def drawdown_status(percent, settings):
     if percent >= warning:
         return "達提醒門檻"
     return "低於已存提醒門檻"
+
+
+@dataclass(frozen=True)
+class ScenarioImpact:
+    before: Decimal
+    after: Decimal
+    by_currency: tuple[tuple[str, Decimal, Decimal], ...]
+
+    @property
+    def change(self):
+        return self.after - self.before
+
+def stress_scenario(rows, assets, stock_pct, bond_pct, foreign_fx_pct):
+    """Apply local price shocks first and a uniform FX shock to non-TWD values."""
+    rates = tuple(ledger_number(value) for value in (stock_pct, bond_pct, foreign_fx_pct))
+    if any(rate is None or not -100 <= rate <= 100 for rate in rates):
+        raise ValueError("變動幅度須介於 -100% 與 +100%。")
+    if assets.total.incomplete or assets.total.subtotal is None:
+        return None
+    changes = {}
+    with localcontext() as context:
+        context.prec = 96
+        price_changes = dict(zip(SCENARIO_ASSETS, (rate / 100 for rate in rates[:2])))
+        foreign_change = rates[2] / 100
+        for row, before in zip(rows, assets.positions, strict=True):
+            currency = str(row.get("currency") or "").strip().upper()
+            asset = row.get("asset_type")
+            if not re.fullmatch(r"[A-Z]{3}", currency) or not isinstance(asset, str) or not asset.strip():
+                return None
+            after = before * (1 + price_changes.get(asset.strip(), 0))
+            if currency != "TWD":
+                after *= 1 + foreign_change
+            existing, shocked = changes.get(currency, (Decimal(0), Decimal(0)))
+            changes[currency] = (existing + before, shocked + after)
+        return ScenarioImpact(
+            assets.total.subtotal, sum(shocked for _, shocked in changes.values()),
+            tuple((currency, before, after) for currency, (before, after) in sorted(changes.items())),
+        )

@@ -1,0 +1,11 @@
+[Unit]
+Description=Zhengxu authorized US market close publication
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 13..19:12,42:00 America/New_York
+Persistent=true
+AccuracySec=20s
+Unit=zhengxu-worker@us-closes.service
+
+[Install]
+WantedBy=timers.target

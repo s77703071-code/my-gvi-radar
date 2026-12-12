@@ -1,0 +1,11 @@
+[Unit]
+Description=Zhengxu archived strategy backtests
+
+[Timer]
+OnCalendar=*-*-* *:*:25 UTC
+AccuracySec=15s
+Persistent=true
+Unit=zhengxu-worker@backtest.service
+
+[Install]
+WantedBy=timers.target

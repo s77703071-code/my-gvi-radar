@@ -7,7 +7,8 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 
-from .foundation import failure_message
+from .foundation import failure_message, feature_enabled
+from .portfolio_realized import METHOD_VERSION, realized_sales, realized_totals
 
 
 DEMO_TRADES = (
@@ -132,3 +133,37 @@ def render_cash_activity(load_entries, *, scope):
         st.warning("有成交未填手續費或交易稅。該幣別先顯示成交額與收入，待費用補齊才顯示紀錄淨流量。")
     with st.expander("查看逐筆紀錄", expanded=False):
         st.dataframe(_display_rows(details), hide_index=True, width="stretch")
+    if feature_enabled("GVI_PORTFOLIO_REALIZED_RESEARCH"):
+        _render_realized(trades, start=start, end=end, scope=scope, demo=demo)
+
+
+def _render_realized(trades, *, start, end, scope, demo):
+    with st.expander("已實現損益（原幣）"):
+        st.caption("按標的與原幣使用移動加權平均成本，包含帳本已登錄的買賣費用。"
+                   "期初必須為零持倉，期間前的買進仍會納入成本。")
+        if not demo and not st.checkbox("我已核對這是從零持倉起的完整成交，且期間沒有拆併股或部位移轉",
+                                        key=f"{scope}_realized_complete"):
+            return
+        try:
+            sales = realized_sales(trades,start=start,end=end)
+        except (KeyError,TypeError,ValueError,ArithmeticError):
+            st.warning("部分成交資料無法核對，暫時無法計算已實現損益。")
+            return
+        if not sales:
+            st.info("所選期間沒有已登錄的賣出成交。")
+            return
+        st.dataframe([{"幣別":currency,"賣出筆數":count,"待核對":missing,
+                       "已實現損益":f"{amount:,.2f}" if amount is not None else "—"}
+                      for currency,count,missing,amount in realized_totals(sales)],
+                     hide_index=True,width="stretch")
+        if any(sale.realized is None for sale in sales):
+            st.warning("該幣別須完成逐筆核對才會顯示合計。明細列出缺少的證據。")
+        st.dataframe([{
+            "成交日": sale.fill.day.isoformat(), "標的": sale.fill.symbol, "幣別": sale.fill.currency,
+            "數量": _display_amount(sale.fill.quantity),
+            "賣出淨額": f"{sale.proceeds:,.2f}" if sale.proceeds is not None else "—",
+            "帳面成本": f"{sale.basis:,.2f}" if sale.basis is not None else "—",
+            "已實現損益": f"{sale.realized:,.2f}" if sale.realized is not None else "—",
+            "查核狀態": sale.status, "成交識別": sale.fill.operation_id,
+        } for sale in sales],hide_index=True,width="stretch")
+        st.caption(f"計算版本 {METHOD_VERSION} · 各幣別各自列示。")

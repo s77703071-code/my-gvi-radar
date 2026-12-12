@@ -3,6 +3,10 @@
 import html
 import streamlit as st
 
+from .chart_quotes import CALENDAR_PERIODS
+from .foundation import feature_enabled
+from .structure_reference_view import render_structure_reference
+
 from .backtest_view import (
     render_backtest,
 )
@@ -57,7 +61,7 @@ from .workbench import (
 )
 
 
-def render_analysis(auth_user, selected_stock, selected_module, explanation_style):
+def render_analysis(auth_user, selected_stock, selected_module, explanation_style, *, show_title=True):
     def _queue_observer_ticker(ticker, notice_key):
         ticker = str(ticker).strip().upper()
         existing = [str(code).strip().upper()
@@ -99,11 +103,12 @@ def render_analysis(auth_user, selected_stock, selected_module, explanation_styl
         if notice:
             st.info(notice)
 
-    st.markdown(
-        '<section class="zhengxu-module-hero">'
-        f'<h1>{html.escape(selected_module)}</h1></section>',
-        unsafe_allow_html=True,
-    )
+    if show_title:
+        st.markdown(
+            '<section class="zhengxu-module-hero">'
+            f'<h1>{html.escape(selected_module)}</h1></section>',
+            unsafe_allow_html=True,
+        )
 
     if selected_module == "🧭 投資組合理財":
         _render_market_psychology_guide(st, selected_module, explanation_style)
@@ -174,7 +179,8 @@ def render_analysis(auth_user, selected_stock, selected_module, explanation_styl
     tf_mapping = {
         "1分鐘": {"p": "7d", "i": "1m"}, "5分鐘": {"p": "7d", "i": "5m"}, "30分鐘": {"p": "30d", "i": "30m"}, "60分鐘": {"p": "60d", "i": "60m"},
         "1日": {"p": "2y", "i": "1d"}, "1週": {"p": "5y", "i": "1wk"}, "1個月": {"p": "max", "i": "1mo"},
-        "1季": {"p": "max", "i": "3mo"}, "半年": {"p": "max", "i": "3mo"}, "1年": {"p": "max", "i": "3mo"}
+        **{label: {"p": "max", "i": "1mo", "calendar_months": months}
+           for label, months in CALENDAR_PERIODS.items()},
     }
     cfg = tf_mapping[selected_tf]
 
@@ -232,6 +238,8 @@ def render_analysis(auth_user, selected_stock, selected_module, explanation_styl
             if chart_area is not None:
                 with chart_area:
                     render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal_ma_configs, selected_chart_indicators, selected_chart_overlays, selected_stock, selected_tf, vol_ratio)
+                    if feature_enabled("GVI_STRUCTURE_REFERENCE"):
+                        render_structure_reference(auth_user,selected_stock)
             if selected_module == '💸 配息複利策略':
                 render_dividend_tab(st, default_ticker=selected_stock)
             if selected_module == '📦 籌碼流向參考':

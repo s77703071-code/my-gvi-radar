@@ -1,0 +1,11 @@
+[Unit]
+Description=Zhengxu competition trading AI
+
+[Timer]
+OnCalendar=*-*-* *:06,16,26,36,46,56:00 UTC
+Persistent=true
+AccuracySec=20s
+Unit=zhengxu-worker@competition-trading-ai.service
+
+[Install]
+WantedBy=timers.target

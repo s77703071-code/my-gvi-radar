@@ -31,6 +31,7 @@ from .explanations import (
     build_price_volume_market_psychology,
     build_three_core_market_psychology_notes,
 )
+from .gemini_research_view import DEFAULT_MODEL, MODEL_NAME
 from .market_data import (
     _market_overview_snapshots,
     STOCK_NAME_MAP,
@@ -51,6 +52,8 @@ from .research_ai import (
     send_gmail_report,
 )
 from .research_quality import RadarEvidence, build_research_evidence, compose_research_report
+from .stock_news import audit_stock_news, capture_stock_news, news_report, remove_model_links
+from .research_strategy_evidence import json_bytes
 from .official_close import render_official_close
 from .chart_quotes import chart_time_label, load_chart_market_quote
 from .quote_contract import QuoteStatus
@@ -68,6 +71,84 @@ def _render_radar_risk(findings):
         st.caption("這些提示與雷達分數分開。快取更新時間用於檢查快取，財報公告日需另外查核。")
 
 
+def _finish_stock_report(draft, key, openai_model):
+    provider = draft["provider"]
+    model = openai_model if provider == "ChatGPT" else draft.get("gemini_model",DEFAULT_MODEL)
+    news_audit = None
+    evidence = draft["evidence"]
+    if provider == "ChatGPT":
+        analysis, sources = generate_openai_research(draft["prompt"], key, openai_model)
+    else:
+        analysis = generate_content_with_retry(draft["prompt"], key, model_name=model, timeout_ms=45_000,
+                                               attempts=1, store_interaction=False)
+        sources = []
+        if draft.get("news") is not None:
+            analysis, reference_check, news_audit = audit_stock_news(analysis,draft["news"],symbol=draft.get("symbol"))
+            evidence += "\n\n" + reference_check
+        else:
+            analysis = remove_model_links(analysis)
+    text = compose_research_report(evidence, provider, analysis, sources)
+    if provider == "Gemini":
+        text += f"\n\n請求模型 · `{model}`"
+    if draft["branch_interpretation"]:
+        text += "\n\n### 分點流向與近 20 筆價格方向｜資料補充解讀\n" + draft["branch_interpretation"]
+    text += ("\n\n### 技術指標回測｜條件式建議\n"
+             "> 🖍️ **畫線重點｜回測後方向：** "
+             + str(draft["backtest"].get("advice", "回測資料不足，暫不依技術指標回測提出策略建議。")))
+    return {
+        "text": text, "provider": provider, "model":model, "backtest": draft["backtest"], "sources": sources,
+        "psychology": draft["psychology"], "branch_context": draft["branch_context"],
+        "style": draft["style"], "evidence_version": 3 if news_audit else 2, "news_audit": news_audit,
+    }
+
+
+def _stock_gemini_models():
+    try:
+        primary = str(st.secrets.get("GVI_STOCK_GEMINI_MODEL",DEFAULT_MODEL)).strip()
+        alternate = str(st.secrets.get("GVI_STOCK_GEMINI_ALTERNATE_MODEL","")).strip()
+    except (FileNotFoundError,KeyError):
+        return DEFAULT_MODEL,""
+    primary = primary if MODEL_NAME.fullmatch(primary) else DEFAULT_MODEL
+    return primary, alternate if alternate!=primary and MODEL_NAME.fullmatch(alternate) else ""
+
+
+def _generate_stock_report(report_key, draft_key, draft, key, openai_model, *, model_override=None):
+    with st.spinner(f"正在請 {draft['provider']} 撰寫報告…"):
+        try:
+            request = draft | {"gemini_model":model_override} if model_override else draft
+            result = _finish_stock_report(request, key, openai_model)
+        except Exception as error:
+            status = getattr(error,"code",None)
+            capacity = draft["provider"]=="Gemini" and status==503
+            st.session_state[draft_key] = draft | {"gemini_busy":capacity}
+            message = "Gemini 服務目前忙碌（503）。" if capacity else "AI 暫時無法完成報告。"
+            st.warning(message + "已備妥的研究資料仍可查看，也可重試本次解讀。")
+        else:
+            st.session_state[report_key] = result
+            st.session_state.pop(draft_key, None)
+
+
+def _render_pending_stock_report(report_key, draft_key, report_scope, gemini_key, openai_key, openai_model):
+    pending = st.session_state.get(draft_key)
+    if pending is None:
+        return
+    _, alternate = _stock_gemini_models() if pending.get("gemini_busy") else ("","")
+    use_alternate = (alternate and alternate!=pending.get("gemini_model",DEFAULT_MODEL)
+                     and st.button(f"以 {alternate} 重試同一份資料",key=f"account_ai_report_alternate:{report_scope}"))
+    retry = st.button(f"重試 {pending['provider']} 解讀",key=f"account_ai_report_retry:{report_scope}")
+    if retry or use_alternate:
+        key = openai_key if pending["provider"]=="ChatGPT" else gemini_key
+        if key:
+            _generate_stock_report(report_key,draft_key,pending,key,openai_model,
+                                   model_override=alternate if use_alternate else None)
+        else:
+            st.warning("請先設定這次報告使用的 API 金鑰。")
+    if draft_key in st.session_state:
+        with st.expander("查看本次已備妥的研究資料",expanded=True):
+            st.markdown(pending["evidence"])
+            st.markdown(pending["backtest"]["text"])
+
+
 def render_stock_diagnosis(
     api_key_input, auth_user, cfg, explanation_style, market_indexes,
     openai_api_key_input, openai_model_input, selected_stock, selected_tf, *,
@@ -80,7 +161,7 @@ def render_stock_diagnosis(
     df_chart = None
     if selected_stock:
         if show_official_close:
-            render_official_close(selected_stock)
+            render_official_close(selected_stock, auth_user)
         try:
             conn = sqlite3.connect(DB_FILE)
             c = conn.cursor()
@@ -112,7 +193,11 @@ def render_stock_diagnosis(
                 quote_failed = quote.status is QuoteStatus.LAST_VALID
                 if quote_failed:
                     st.warning(f"{quote.source} 行情未更新，以下沿用此標的與週期最後有效資料。")
-                quote_caption = f"{quote.source} · " + chart_time_label(quote.as_of, cfg["i"], selected_stock)
+                if cfg.get("calendar_months"):
+                    quote_caption = f"{quote.source} 月線彙整 · 週期結束日 {quote.as_of:%Y-%m-%d}"
+                    st.caption("只顯示已結束且每月都有有效資料的週期。圖上日期為日曆期末。")
+                else:
+                    quote_caption = f"{quote.source} · " + chart_time_label(quote.as_of, cfg["i"], selected_stock)
                 st.caption(quote_caption)
                 risk_history = df_chart.copy(deep=False)
                 df_chart, chip_status_text, _ = calculate_chip_and_backtest(selected_stock, df_chart, selected_tf)
@@ -462,6 +547,7 @@ def render_stock_diagnosis(
 
                 report_scope = f"{auth_user['id']}:{selected_stock}"
                 report_key = f"account_ai_report:{report_scope}"
+                draft_key = f"account_ai_report_draft:{report_scope}"
                 with st.expander(f"🧠 AI 雙核心個股研究報告與 Email 傳送【{c_name}】", expanded=report_key in st.session_state):
                     branch_ai_snapshot_key = _broker_branch_ai_state_key(auth_user.get("id", "guest"), selected_stock)
                     current_branch_ai_context = format_broker_branch_ai_context(
@@ -497,11 +583,12 @@ def render_stock_diagnosis(
                             label = "ChatGPT API Key" if provider_name == "ChatGPT" else "Gemini API Key"
                             st.error(f"⚠️ 請先在左側邊欄設定 {label}，或改選另一個分析來源。")
                         else:
-                            with st.spinner(f"🤖 正在取得歷史日線、執行樣本外回測並整理 {c_name} 研究報告…"):
+                            draft = None
+                            with st.spinner(f"正在取得歷史日線、執行樣本外回測並整理 {c_name} 研究資料…"):
                                 try:
                                     daily_history = yf.download(
                                         selected_stock, period="5y", interval="1d", auto_adjust=False,
-                                        actions=False, progress=False, threads=False,
+                                        actions=False, progress=False, threads=False, timeout=10,
                                     )
                                     ai_backtest = run_ai_candidate_backtests(daily_history, is_tw_stock)
                                     market_snapshot = []
@@ -513,8 +600,9 @@ def render_stock_diagnosis(
                                         if index_change_pct is not None:
                                             detail += f"，較前一筆可用資料 {index_change_pct:+.2f}%"
                                         market_snapshot.append(detail)
+                                    captured_news = capture_stock_news(stock_obj_main)
                                     company_context = collect_stock_research_context(
-                                        stock_obj_main, info_obj_main, market_snapshot
+                                        stock_obj_main, info_obj_main, market_snapshot, news_evidence=captured_news,
                                     )
                                     branch_snapshot = st.session_state.get(branch_ai_snapshot_key)
                                     broker_branch_ai_context = format_broker_branch_ai_context(
@@ -596,48 +684,35 @@ def render_stock_diagnosis(
                                         explanation_style=explanation_style,
                                         evidence_summary=evidence_summary,
                                     )
-                                    if provider_name == "ChatGPT":
-                                        success_report, ai_sources = generate_openai_research(
-                                            ai_prompt, openai_api_key_input, openai_model_input
-                                        )
-                                    else:
-                                        success_report = generate_content_with_retry(ai_prompt, api_key_input)
-                                        ai_sources = []
-                                    success_report = compose_research_report(
-                                        evidence_summary, provider_name, success_report, ai_sources
-                                    )
-                                    if broker_branch_ai_interpretation:
-                                        success_report = (
-                                            str(success_report).rstrip()
-                                            + "\n\n### 分點流向與近 20 筆價格方向｜資料補充解讀\n"
-                                            + broker_branch_ai_interpretation
-                                        )
-                                    success_report = (
-                                        str(success_report).rstrip()
-                                        + "\n\n### 技術指標回測｜條件式建議\n"
-                                        + "> 🖍️ **畫線重點｜回測後方向：** "
-                                        + str(ai_backtest.get(
-                                            "advice",
-                                            "回測資料不足，暫不依技術指標回測提出策略建議。",
-                                        ))
-                                    )
-                                    st.session_state[report_key] = {
-                                        "text": success_report,
+                                    draft = {
+                                        "prompt": ai_prompt,
+                                        "evidence": evidence_summary + "\n\n" + news_report(captured_news),
+                                        "news": captured_news,
+                                        "symbol": selected_stock,
                                         "provider": provider_name,
+                                        "gemini_model":_stock_gemini_models()[0],
                                         "backtest": ai_backtest,
-                                        "sources": ai_sources,
                                         "psychology": market_psychology_brief,
                                         "branch_context": broker_branch_ai_context,
+                                        "branch_interpretation": broker_branch_ai_interpretation,
                                         "style": explanation_style,
-                                        "evidence_version": 1,
                                     }
-                                except Exception as ai_e:
-                                    st.error(f"{provider_name} 投資研究報告產生失敗：{ai_e}")
+                                except Exception:
+                                    st.error("目前無法備妥個股研究資料，請稍後重試。")
+                                else:
+                                    st.session_state[draft_key] = draft
+                            if draft is not None:
+                                _generate_stock_report(report_key, draft_key, draft, provider_key, openai_model_input)
+
+                    _render_pending_stock_report(report_key,draft_key,report_scope,
+                                                 api_key_input,openai_api_key_input,openai_model_input)
 
                     saved_report = st.session_state.get(report_key)
                     if saved_report is not None:
                         report_provider = saved_report["provider"]
                         st.success(f"📋 {report_provider}【{c_name}】市場與策略研究報告")
+                        if draft_key in st.session_state:
+                            st.caption("以下為先前完成的報告。")
                         if not saved_report.get("evidence_version"):
                             st.caption("這份報告早於查核摘要功能。重新產生即可套用目前的資料與來源標示。")
                         report_style = saved_report["style"]
@@ -669,13 +744,19 @@ def render_stock_diagnosis(
                                 st.markdown(ai_report)
                         else:
                             st.markdown(ai_report)
+                        if news_audit := saved_report.get("news_audit"):
+                            st.download_button(
+                                "下載本次新聞引用紀錄 JSON",json_bytes(news_audit),
+                                file_name=f"{selected_stock}-report-news-{news_audit['source_sha256'][:12]}.json",
+                                mime="application/json",key=f"account_ai_news_download:{report_scope}",
+                            )
                         saved_backtest = saved_report["backtest"]
                         saved_backtest_table = saved_backtest.get("table") if isinstance(saved_backtest, dict) else None
                         if isinstance(saved_backtest_table, pd.DataFrame) and not saved_backtest_table.empty:
-                            with st.expander("查看 AI 報告使用的全指標樣本外回測比較", expanded=False):
+                            with st.expander("查看 AI 報告的策略比較與驗證", expanded=False):
                                 display_backtest = saved_backtest_table.copy()
                                 for metric_column in (
-                                    "前70%平均每筆損益(%)", "後30%平均每筆損益(%)",
+                                    "前70%平均每筆損益(%)", "後30%平均每筆損益(%)", "前70%最大回撤(%)",
                                     "後30%最大回撤(%)",
                                 ):
                                     if metric_column in display_backtest:
@@ -737,7 +818,7 @@ def render_stock_diagnosis(
                                         if email_branch_context else ""
                                     )
                                     email_backtest_section = (
-                                        "【技術指標樣本外回測比較與條件式建議】\n"
+                                        "【技術指標候選比較、樣本外驗證與條件式建議】\n"
                                         + str(saved_backtest.get("text", "回測資料不足。"))
                                         + "\n\n【依回測條件整理的建議】\n"
                                         + str(saved_backtest.get("advice", "目前沒有可用的條件式建議。"))

@@ -1,0 +1,23 @@
+[Unit]
+Description=Zhengxu scheduled worker (%i)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+WorkingDirectory=/opt/zhengxu/current
+EnvironmentFile=/etc/zhengxu/workers/%i.env
+ExecStart=/opt/zhengxu/current/.venv/bin/python -E -m zhengxu.worker_launcher %i
+TimeoutStartSec=8min
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+UMask=0077

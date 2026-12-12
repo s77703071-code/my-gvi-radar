@@ -1,0 +1,11 @@
+[Unit]
+Description=Zhengxu queued public-quote research
+
+[Timer]
+OnCalendar=*-*-* *:02,07,12,17,22,27,32,37,42,47,52,57:00 UTC
+Persistent=true
+AccuracySec=20s
+Unit=zhengxu-worker@research-ai.service
+
+[Install]
+WantedBy=timers.target

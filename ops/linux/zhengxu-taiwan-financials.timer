@@ -1,0 +1,11 @@
+[Unit]
+Description=Zhengxu Taiwan official financial tables
+
+[Timer]
+OnCalendar=*-*-* *:12,27,42,57:00 UTC
+Persistent=true
+AccuracySec=20s
+Unit=zhengxu-worker@taiwan-financials.service
+
+[Install]
+WantedBy=timers.target

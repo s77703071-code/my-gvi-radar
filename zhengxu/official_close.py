@@ -13,13 +13,21 @@ import requests
 import streamlit as st
 
 from .quote_contract import MarketQuote, QuoteKind, QuoteStatus
+from .foundation import AccountScope, ServiceReadError, feature_enabled
+from .simulation_api import request_simulation_rpc
 from .storage import BASE_DIR
+from .taiwan_closes import EXCHANGES, TAIWAN_TICKER, eligible_day, latest_reports
+from .us_close_view import read_us_close, render_us_official_close
+from .us_closes import MARKETS, normalize_symbol
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 OFFICIAL_CLOSE_CACHE = Path(BASE_DIR) / "official_close_cache.db"
 TWSE_CLOSE = "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY"
 TPEX_CLOSE = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes"
 PILOT_SOURCES = {"2330.TW": "TWSE 證交所", "3293.TWO": "TPEx 櫃買中心"}
+
+class OfficialCloseMissing(ValueError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -37,7 +45,7 @@ def _roc_date(value):
     return date(int(text[:3]) + 1911, int(text[3:5]), int(text[5:]))
 
 
-def _twse_rows(symbol, reference_day):
+def _twse_rows(symbol, reference_day, *, columns=("收盤價",)):
     response = requests.get(
         TWSE_CLOSE, params={"date": reference_day.strftime("%Y%m%d"),
                             "stockNo": symbol, "response": "json"}, timeout=8,
@@ -50,11 +58,12 @@ def _twse_rows(symbol, reference_day):
         return []
     fields, rows = report.get("fields"), report.get("data")
     if (report.get("stat") != "OK" or not isinstance(fields, list)
-            or fields.count("日期") != 1 or fields.count("收盤價") != 1
+            or any(fields.count(name) != 1 for name in ("日期", *columns))
             or not isinstance(rows, list)
             or not re.search(rf"(?<![0-9]){symbol}(?![0-9])", str(report.get("title", "")))):
         raise ValueError("證交所盤後格式或股票代號不符")
-    day_column, close_column = fields.index("日期"), fields.index("收盤價")
+    day_column = fields.index("日期")
+    values_columns = [fields.index(name) for name in columns]
     result = []
     for row in rows:
         if not isinstance(row, list) or len(row) != len(fields):
@@ -62,7 +71,7 @@ def _twse_rows(symbol, reference_day):
         trading_day = _roc_date(row[day_column])
         if (trading_day.year, trading_day.month) != (reference_day.year, reference_day.month):
             raise ValueError("證交所盤後資料月份不符")
-        result.append((trading_day, row[close_column]))
+        result.append((trading_day, *(row[column] for column in values_columns)))
     return result
 
 
@@ -96,7 +105,7 @@ def fetch_official_close(ticker, *, now=None):
         raise ValueError("盤後資料出現未來日期")
     eligible = [(day, value) for day, value in rows if day <= last_eligible_day]
     if not eligible:
-        raise ValueError("暫無已確認的盤後資料")
+        raise OfficialCloseMissing("暫無已確認的盤後資料")
     trading_day = max(day for day, _ in eligible)
     values = [value for day, value in eligible if day == trading_day]
     if len(values) != 1:
@@ -160,7 +169,7 @@ def _save_cached_close(ticker, close):
         return _decode_cached_close(row)
 
 
-def _refresh_official_close(ticker, previous):
+def _refresh_official_close(ticker, previous, read_close=None):
     cache_warning = None
     try:
         saved = _read_cached_close(ticker)
@@ -170,7 +179,7 @@ def _refresh_official_close(ticker, previous):
         cache_warning = "本機收盤快取暫時無法讀取。"
 
     try:
-        close = fetch_official_close(ticker)
+        close = (read_close or fetch_official_close)(ticker)
     except requests.RequestException:
         return previous, "官方來源暫時無法取得", cache_warning
     except ValueError as error:
@@ -188,7 +197,7 @@ def _refresh_official_close(ticker, previous):
 
 
 def official_close_market_quote(ticker, close, error):
-    source = PILOT_SOURCES[ticker]
+    source = EXCHANGES[ticker.rsplit(".", 1)[-1]]
     if close is None:
         return MarketQuote(ticker, source, QuoteKind.OFFICIAL_CLOSE, QuoteStatus.UNAVAILABLE,
                            currency="TWD")
@@ -197,15 +206,82 @@ def official_close_market_quote(ticker, close, error):
                        close.price, close.trading_day, "TWD", close.retrieved_at)
 
 
-def render_official_close(ticker):
-    if ticker not in PILOT_SOURCES:
+def _read_shared_close(ticker, account):
+    if not account or AccountScope.from_session(account).cloud_id is None:
+        return None
+    try:
+        data = request_simulation_rpc(account, "gvi_read_taiwan_official_close", {"p_symbol": ticker})
+        if (not isinstance(data, dict) or data.get("symbol") != ticker or data.get("currency") != "TWD"
+                or data.get("source") != EXCHANGES[ticker.rsplit(".", 1)[-1]].split()[0]):
+            return None
+        return _decode_cached_close((data["trading_day"], data["price"], data["observed_at"]))
+    except (ValueError, ServiceReadError, RuntimeError, KeyError, TypeError, InvalidOperation):
+        return None
+
+
+def fetch_taiwan_market_close(ticker):
+    if not TAIWAN_TICKER.fullmatch(ticker):
+        raise ValueError("未支援的台股標的")
+    market = ticker.rsplit(".", 1)[-1]
+    for report in latest_reports(market):
+        if not report.closes:
+            continue
+        if ticker not in report.closes:
+            raise OfficialCloseMissing("最近交易日未提供此標的有效收盤價")
+        return OfficialClose(report.trading_day, report.closes[ticker], report.observed_at)
+    raise OfficialCloseMissing("暫無已確認的盤後資料")
+
+
+def read_taiwan_close(ticker, account, *, expanded, previous=None, refresh=False):
+    if expanded:
+        shared = _read_shared_close(ticker, account)
+        previous = max(filter(None, (previous, shared)),
+                       key=lambda close: (close.trading_day, close.retrieved_at), default=None)
+        if shared and shared.trading_day == eligible_day(datetime.now(TAIPEI)) and not refresh:
+            return previous, None, None
+    return _refresh_official_close(ticker, previous, fetch_taiwan_market_close if expanded else None)
+
+
+def read_official_market_quote(ticker, account, *, refresh=False):
+    expanded = feature_enabled("GVI_TAIWAN_MARKET_CLOSES")
+    if ticker in PILOT_SOURCES or (expanded and TAIWAN_TICKER.fullmatch(ticker)):
+        close, error, _ = read_taiwan_close(ticker, account, expanded=expanded, refresh=refresh)
+        return official_close_market_quote(ticker, close, error)
+    if feature_enabled("GVI_US_OFFICIAL_CLOSE"):
+        try:
+            symbol = normalize_symbol(ticker)
+        except ValueError:
+            pass
+        else:
+            close, error = read_us_close(account, symbol, manual=refresh)
+            if close is None:
+                return MarketQuote(ticker, "美股正式收盤資料", QuoteKind.OFFICIAL_CLOSE,
+                                   QuoteStatus.UNAVAILABLE, currency="USD")
+            status = QuoteStatus.LAST_VALID if error else QuoteStatus.AVAILABLE
+            return MarketQuote(ticker, f"{MARKETS[close.market]} · Massive", QuoteKind.OFFICIAL_CLOSE,
+                               status, close.price, close.trading_day, "USD", close.retrieved_at,
+                               listing_market=close.market, published_at=close.reported_at)
+    return MarketQuote(ticker, "正式收盤服務", QuoteKind.OFFICIAL_CLOSE, QuoteStatus.UNAVAILABLE)
+
+
+def render_official_close(ticker, account=None):
+    if feature_enabled("GVI_US_OFFICIAL_CLOSE"):
+        try:
+            us_symbol = normalize_symbol(ticker)
+        except ValueError:
+            pass
+        else:
+            render_us_official_close(us_symbol, account)
+            return
+    expanded = feature_enabled("GVI_TAIWAN_MARKET_CLOSES")
+    if not (TAIWAN_TICKER.fullmatch(ticker) if expanded else ticker in PILOT_SOURCES):
         return
-    key = f"official_close_pilot_{ticker}"
-    st.markdown("#### 台股正式收盤價｜試行")
+    key = f"official_close_{'market' if expanded else 'pilot'}_{ticker}"
+    st.markdown("#### 台股正式收盤價" if expanded else "#### 台股正式收盤價｜試行")
     refresh = st.button("手動刷新正式收盤價", key=f"{key}_refresh")
     if key not in st.session_state or refresh:
         previous = st.session_state[key][0] if key in st.session_state else None
-        st.session_state[key] = _refresh_official_close(ticker, previous)
+        st.session_state[key] = read_taiwan_close(ticker, account, expanded=expanded, previous=previous, refresh=refresh)
 
     close, error, cache_warning = st.session_state[key]
     if cache_warning:
@@ -215,8 +291,9 @@ def render_official_close(ticker):
         st.info(f"正式收盤價資料暫缺 · {quote.source} · {error or '等待發布'}")
         return
     st.metric(f"{ticker} 正式收盤價", f"NT$ {quote.price:,.2f}")
+    observed = quote.retrieved_at.astimezone(TAIPEI)
     st.caption(f"{quote.source} · 交易日 {quote.as_of:%Y-%m-%d} · "
-               f"取得時間 {quote.retrieved_at:%Y-%m-%d %H:%M:%S}（台北）")
+               f"取得時間 {observed:%Y-%m-%d %H:%M:%S}（台北）")
     if quote.status is QuoteStatus.LAST_VALID:
         st.warning(f"{error}。顯示最後有效收盤價。")
     elif quote.as_of < datetime.now(TAIPEI).date():

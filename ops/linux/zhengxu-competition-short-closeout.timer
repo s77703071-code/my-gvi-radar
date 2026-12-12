@@ -1,0 +1,11 @@
+[Unit]
+Description=Zhengxu simulated short competition closeout
+
+[Timer]
+OnCalendar=*-*-* *:08,23,38,53:00 UTC
+Persistent=true
+AccuracySec=30s
+Unit=zhengxu-worker@competition-short-closeout.service
+
+[Install]
+WantedBy=timers.target

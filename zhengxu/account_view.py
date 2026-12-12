@@ -1,25 +1,100 @@
 """Public welcome, sign-in and account recovery forms."""
 
 import re
+import time
 import streamlit as st
 
+from .account_export import render_account_portfolio_export
+from .account_research_export import render_account_research_export
+from .account_membership_export import render_account_membership_export
+from .account_trade_export import render_account_trade_export
+from .account_community_export import render_account_community_export
+from .account_deletion import render_account_deletion_request
 from .accounts import (
     _complete_supabase_password_reset,
     _register_account,
     _request_supabase_password_reset,
     _verify_account,
+    update_own_display_name,
 )
+from .foundation import AccountScope, Failure, ServiceReadError, feature_enabled
+from .simulation_api import request_simulation_rpc
 from .workbench import (
     _logout_account,
 )
 
 
+def _render_account_profile(account):
+    scope = AccountScope.from_session(account)
+    if scope.cloud_id is None:
+        return
+    with st.sidebar.expander("個人資料"):
+        st.text(f"登入 Email {account['email']}")
+        with st.form(f"account_profile_{scope.local_id}"):
+            name = st.text_input("顯示名稱", value=account.get("display_name") or account["username"],
+                                 max_chars=32, key=f"account_profile_name_{scope.local_id}")
+            save = st.form_submit_button("儲存顯示名稱")
+        if st.session_state.pop("account_profile_saved", None) == scope:
+            st.success("顯示名稱已更新。")
+        if save:
+            try:
+                value = update_own_display_name(account, name)
+            except ValueError as error:
+                # Auth rejection may also be a ValueError. Only show local validation messages.
+                text = str(error)
+                st.warning(text if text.startswith(("顯示名稱", "請輸入顯示名稱")) else "登入狀態無法核對，請重新登入。")
+            except Exception:
+                st.error("暫時無法更新顯示名稱，請稍後重試。")
+            else:
+                st.session_state["auth_user"] = {**account, "display_name": value}
+                st.session_state["account_profile_saved"] = scope
+                st.rerun()
+
+
 def render_account_gate():
     st.sidebar.markdown("### 正序")
+    if st.session_state.pop("account_relogin_requested", False):
+        _logout_account()
+        st.session_state["account_login_view"] = True
     auth_user = st.session_state.get("auth_user")
+    expires_at = auth_user.get("access_expires_at") if auth_user else None
+    if expires_at is not None and expires_at <= time.time():
+        _logout_account()
+        st.session_state["account_login_view"] = True
+        auth_user = None
+        st.warning("登入已過期，請重新登入。")
+    if auth_user and feature_enabled("GVI_ACCOUNT_SESSION_GUARD"):
+        try:
+            if request_simulation_rpc(auth_user, "gvi_account_session_check", {}) is not True:
+                raise ServiceReadError()
+        except ServiceReadError as error:
+            if error.reason in (Failure.AUTH, Failure.FORBIDDEN):
+                _logout_account()
+                st.session_state["account_login_view"] = True
+                auth_user = None
+                st.warning("登入已失效或帳號目前無法使用。請重新登入。")
+            else:
+                st.sidebar.button("登出", key="account_logout", on_click=_logout_account)
+                st.warning("目前無法核對登入狀態。請稍後重新整理。")
+                st.stop()
+
     if auth_user:
-        st.sidebar.success(f"已登入：{auth_user['username']}")
+        st.sidebar.success(f"已登入：{auth_user.get('display_name') or auth_user['username']}")
         st.sidebar.button("登出", key="account_logout", on_click=_logout_account)
+        if feature_enabled("GVI_ACCOUNT_PROFILE"):
+            _render_account_profile(auth_user)
+        if feature_enabled("GVI_ACCOUNT_PORTFOLIO_EXPORT"):
+            render_account_portfolio_export(auth_user)
+        if feature_enabled("GVI_ACCOUNT_RESEARCH_EXPORT"):
+            render_account_research_export(auth_user)
+        if feature_enabled("GVI_ACCOUNT_MEMBERSHIP_EXPORT"):
+            render_account_membership_export(auth_user)
+        if feature_enabled("GVI_ACCOUNT_TRADE_EXPORT"):
+            render_account_trade_export(auth_user)
+        if feature_enabled("GVI_ACCOUNT_COMMUNITY_EXPORT"):
+            render_account_community_export(auth_user)
+        if feature_enabled("GVI_ACCOUNT_DELETION_REQUEST"):
+            render_account_deletion_request(auth_user)
     else:
         st.sidebar.caption("登入後可使用操盤終端，投資組合資料依帳號分開保存。")
         if not st.session_state.get("account_login_view", False):

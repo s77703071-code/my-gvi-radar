@@ -3,6 +3,12 @@
 import numpy as np
 import pandas as pd
 
+from .grid_accounting import GridAccounting
+
+
+DUAL_GRID_EQUITY = "雙邊動態網格（示意）"
+DUAL_GRID_HOLD = "買進持有"
+
 
 def recommend_dynamic_grid(price, history):
     """Suggest a balanced grid around the current price using recent daily range."""
@@ -141,7 +147,7 @@ def _dual_grid_analyze(ticker, history):
 
 
 def _dual_grid_backtest(close_series, capital, fee_rate, sell_tax_rate, slippage_rate, grid_levels=7,
-                        *, dca_monthly_fraction=0.10):
+                        *, dca_monthly_fraction=0.10, next_close=False, distributions=None, symbol=""):
     """Calibrate on 60 closes, then compare three strategies over the remaining dates."""
     prices = pd.to_numeric(pd.Series(close_series), errors="coerce")
     prices.index = pd.to_datetime(prices.index, errors="coerce")
@@ -166,31 +172,55 @@ def _dual_grid_backtest(close_series, capital, fee_rate, sell_tax_rate, slippage
     sell_cost_rate = cost_rate + max(0.0, float(sell_tax_rate))
     cash = float(capital) * .5
     shares = (float(capital) * .5) / (start_price * (1 + cost_rate))
+    grid_cost = shares * start_price * cost_rate
+    grid_turnover = shares * start_price
     # Start with a half-cash/half-stock mix; buys/sells are fixed notional slices.
     trade_budget = float(capital) / max(2 * (len(levels) - 1), 2)
     equity_curve = []
     trades = 0
     prev_price = float(prices.iloc[0])
-    for idx, p0 in enumerate(prices):
+    pending_down = pending_up = ()
+    previous_session = None
+    marks = []
+    if next_close:
+        book = GridAccounting(capital,symbol=symbol)
+        book.fill(shares,start_price,cost_rate,session=prices.index[0])
+    for idx, (date, p0) in enumerate(prices.items()):
         p = float(p0)
         if idx > 0:
+            if next_close and distributions is not None:
+                book.accrue_distribution(distributions.at[date])
             crossed_down = [lv for lv in levels if prev_price > lv >= p]
             crossed_up = [lv for lv in levels if prev_price < lv <= p]
+            if next_close:
+                crossed_down, pending_down = pending_down, crossed_down
+                crossed_up, pending_up = pending_up, crossed_up
             for _lv in crossed_down:
                 unit_price = p * (1 + cost_rate)
                 qty = min(cash / unit_price, trade_budget / unit_price)
                 if qty > 0:
                     cash -= qty * unit_price
                     shares += qty
+                    grid_cost += qty * p * cost_rate
+                    grid_turnover += qty * p
+                    if next_close:
+                        book.fill(qty,p,cost_rate,session=date,signal_session=previous_session)
                     trades += 1
             for _lv in crossed_up:
                 qty = min(shares, trade_budget / p)
                 if qty > 0:
                     cash += qty * p * (1 - sell_cost_rate)
                     shares -= qty
+                    grid_cost += qty * p * sell_cost_rate
+                    grid_turnover += qty * p
+                    if next_close:
+                        book.fill(-qty,p,sell_cost_rate,session=date,signal_session=previous_session)
                     trades += 1
+        if next_close:
+            marks.append(book.mark(p))
         equity_curve.append(cash + shares * p * (1 - sell_cost_rate))
         prev_price = p
+        previous_session = date
 
     # Buy-and-hold: buy as many shares as possible at start, value remaining cash too.
     hold_shares = capital / (start_price * (1 + cost_rate))
@@ -208,8 +238,8 @@ def _dual_grid_backtest(close_series, capital, fee_rate, sell_tax_rate, slippage
 
     years = (prices.index[-1] - prices.index[0]).days / 365.25
     strategies = (
-        ("雙邊動態網格（示意）", pd.Series(equity_curve, index=prices.index), trades),
-        ("買進持有", hold_curve, 1),
+        (DUAL_GRID_EQUITY, pd.Series(equity_curve, index=prices.index), trades),
+        (DUAL_GRID_HOLD, hold_curve, 1),
         ("每月定期定額（示意）", dca_curve, int(np.count_nonzero(contributions))),
     )
     rows = []
@@ -225,12 +255,18 @@ def _dual_grid_backtest(close_series, capital, fee_rate, sell_tax_rate, slippage
             "成交次數": trade_count,
         })
     chart = pd.DataFrame({label: curve for label, curve, _ in strategies}).rename_axis("日期").reset_index()
-    return pd.DataFrame(rows), chart, {
+    evidence = {
         "lower": lower, "upper": upper, "trades": trades, "years": years,
         "calibration_start": calibration.index[0].date(), "calibration_end": calibration.index[-1].date(),
         "evaluation_start": prices.index[0].date(), "evaluation_end": prices.index[-1].date(),
         "dca_monthly_amount": float(capital * dca_monthly_fraction),
+        "grid_cost": grid_cost, "grid_turnover": grid_turnover,
+        "hold_cost": hold_shares * start_price * cost_rate,
     }
+    if next_close:
+        evidence["grid_marks"] = tuple(marks)
+        evidence["grid_fills"] = tuple(book.fills)
+    return pd.DataFrame(rows), chart, evidence
 
 def calculate_money_weighted_return(cash_flows):
     """Solve annualized return for dated cash flows; return None if no valid root exists."""

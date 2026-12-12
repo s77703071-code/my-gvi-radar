@@ -9,6 +9,8 @@ import smtplib
 import ssl
 import time
 
+from .stock_news import capture_stock_news, news_prompt
+
 
 try:
     from google import genai
@@ -24,18 +26,26 @@ except ImportError:
     OpenAI = None
 
 
-def generate_content_with_retry(prompt_text, api_key_val):
+def generate_content_with_retry(prompt_text, api_key_val, *, response_schema=None, model_name="gemini-3.8-flash",
+                                timeout_ms=None, attempts=3, store_interaction=None):
     if genai is None:
         raise RuntimeError(
             "找不到 google-genai 套件。請將 google-genai>=2.3.0 加入部署環境的 requirements.txt，"
             "重新部署或重啟後再使用 Gemini AI 分析。"
         )
-    client = genai.Client(api_key=api_key_val)
-    for attempt in range(3):
+    transport = {} if timeout_ms is None else {"http_options":{"timeout":timeout_ms,"retry_options":{"attempts":1}}}
+    client = genai.Client(api_key=api_key_val, **transport)
+    options = {}
+    if response_schema is not None:
+        options["response_format"] = {"type":"text","mime_type":"application/json","schema":response_schema}
+    if store_interaction is not None:
+        options["store"] = store_interaction
+    for attempt in range(attempts):
         try:
             interaction = client.interactions.create(
-                model="gemini-3.8-flash",
+                model=model_name,
                 input=prompt_text,
+                **options,
             )
             response_text = getattr(interaction, "output_text", None)
             if not response_text or not response_text.strip():
@@ -51,7 +61,7 @@ def generate_content_with_retry(prompt_text, api_key_val):
                     "high demand", "busy", "deadline exceeded",
                 )
             )
-            if not retryable or attempt == 2:
+            if not retryable or attempt == attempts-1:
                 raise
             time.sleep(2 ** (attempt + 1))
 
@@ -107,7 +117,7 @@ def generate_openai_research(prompt_text, api_key_val, model_name="gpt-5.5"):
         )
     return response_text, sources
 
-def collect_stock_research_context(stock_obj, info_obj, market_snapshot):
+def collect_stock_research_context(stock_obj, info_obj, market_snapshot, *, news_evidence=None):
     """Build an evidence-only context from the quote provider for either AI."""
     info_obj = info_obj or {}
     fields = {
@@ -138,38 +148,18 @@ def collect_stock_research_context(stock_obj, info_obj, market_snapshot):
     if market_snapshot:
         lines.append("市場指數快照（數值可能延遲，依本次畫面資料）：" + "；".join(market_snapshot))
 
-    headlines = []
-    try:
-        news_items = stock_obj.news or []
-    except Exception:
-        news_items = []
-    for item in news_items[:8]:
-        content = item.get("content", item) if isinstance(item, dict) else {}
-        if not isinstance(content, dict):
-            continue
-        title = content.get("title") or item.get("title")
-        provider = content.get("provider") or item.get("publisher") or {}
-        publisher = provider.get("displayName", "") if isinstance(provider, dict) else str(provider)
-        url_obj = content.get("canonicalUrl") or content.get("clickThroughUrl") or {}
-        url = url_obj.get("url", "") if isinstance(url_obj, dict) else str(url_obj or "")
-        pub_date = content.get("pubDate") or item.get("providerPublishTime")
-        if isinstance(pub_date, (int, float)):
-            try:
-                pub_date = pd.Timestamp.utcfromtimestamp(pub_date).strftime("%Y-%m-%d")
-            except Exception:
-                pub_date = ""
-        if title:
-            headlines.append(f"- {str(title)[:250]}（{publisher or 'Yahoo Finance'}；{pub_date or '日期未提供'}）{('｜' + url) if url else ''}")
-    if headlines:
-        lines.append("Yahoo Finance 近期新聞標題（僅供檢索線索，不代表已查證）：\n" + "\n".join(headlines))
-    else:
-        lines.append("近期新聞：資料來源沒有提供可用新聞；不可自行補造新聞或題材。")
+    lines.append(news_prompt(news_evidence if news_evidence is not None else capture_stock_news(stock_obj)))
     return "\n".join(lines)
 
 
 def build_ai_investment_prompt(symbol, name, provider, quant_summary, company_context, backtest_summary,
                                explanation_style="一般白話｜專業易讀", *, evidence_summary=""):
-    research_mode = "必須使用網路搜尋查證近期資料，並附上可點擊的來源與日期。" if provider == "ChatGPT" else "目前使用者選擇 Gemini；只能根據提供的資料與新聞線索分析，不可假裝已完成即時網路搜尋，來源不足時明確寫出資料限制。"
+    research_mode = (
+        "必須使用網路搜尋查證近期資料，並附上可點擊的來源與日期。"
+        if provider == "ChatGPT" else
+        "只能根據提供的資料與新聞線索分析。新聞只收到標題及供應商資料，不能據此認定事件或推導數字。"
+        "提到新聞時只標示已提供的來源編號（例如 N01），清楚列為待查線索；請勿提供自行生成的網址或暗示已閱讀文章。"
+    )
     if explanation_style.startswith("生動童趣"):
         style_instruction = (
             "採用生動童趣、生活比喻的說法，讓沒有金融背景的人甚至小朋友也能聽懂；"
@@ -195,7 +185,7 @@ def build_ai_investment_prompt(symbol, name, provider, quant_summary, company_co
 行情、公司基本資料及可取得的新聞：
 {company_context}
 
-本系統內部歷史策略回測（已扣設定的交易成本，採時間順序前70%／後30%比較）：
+本系統內部歷史策略回測（已扣設定的交易成本，前 70% 比較並選定候選，後 30% 僅獨立驗證該候選）：
 {backtest_summary}
 
 研究方式：{research_mode}
@@ -208,7 +198,7 @@ def build_ai_investment_prompt(symbol, name, provider, quant_summary, company_co
 2. **市場心理觀察**：只根據提供的價格、成交量、公開法人流量、券商分點摘要、新聞與基本面證據，描述可能的樂觀、觀望、追價、恐慌或風險重新評估線索。若提供分點摘要，必須直接解讀淨買超／淨賣超分點家數、淨額與集中度，並和價格方向並列；只有日期與期間對齊時才能稱為同向或背離，日期不明就明確標示期間未對齊、只能作方向參考。每項標示「觀察到的資料」與「可能的心理解讀」；不要宣稱知道投資人真實想法，不要由分點或法人資料推定主力／散戶身分。
 3. **市場、產業與同業**：交代相關大盤、利率／匯率／政策、產業供需與題材；列 2–4 家真正可比同業。重要數據附來源和日期；區分事實與市場預期，資料不足就直說。
 4. **公司優勢與風險**：以可查證資料說明優勢、風險，以及可能推翻目前觀點的條件。
-5. **技術指標回測與條件式建議**：逐項整理本系統提供的 MA、五線排列、KD、MACD、成交量、RSI、布林、BIAS、ATR、OBV、CCI、DMI／ADX、EMA12／26 回測候選，引用每項實際測試的進出場條件、樣本外交易數、成本後平均每筆損益、賺賠金額比、最大回撤、通過狀態、最新日線是否觸發及系統提供的「投資方向提示」。每項策略都要給清楚的方向：未通過門檻則暫不採用、以觀望為主；通過但最新未觸發則等待訊號；通過且最新觸發也只列為偏多觀察與進一步研究，不可叫使用者直接買進。只可把「樣本外通過且最新日線觸發」的策略列為進一步研究候選；若沒有策略通過，明確寫「目前找不到足夠證據支持正期望策略」，不提供進場候選。說明通過門檻不代表勝率或未來報酬保證，並列出停損／停利風險。只把回測當歷史檢查。
+5. **技術指標回測與條件式建議**：整理各指標在前 70% 實際測試的進出場條件、交易數、成本後平均損益、賺賠金額比、最大回撤及選定狀態。只引用程式選定候選的後 30% 驗證數據、門檻結果、最新日線觸發狀態及投資方向。其餘策略標示未驗證，省略其後段統計。候選未通過或無候選時，以觀望為主，維持程式判定，勿改推其他策略。通過但最新未觸發時等待訊號；通過且觸發時僅列為偏多觀察及進一步研究。回測屬歷史檢查，請說明成本、停損與停利風險及驗證限制，勿推算未提供的勝率或保證未來報酬。
 6. **結尾行動重點**：列出目前資料支持的偏多／中性／偏空觀察、最重要催化因素、最重要風險，以及下一步要查證的項目。沒有通過的策略不得包裝成推薦；不得承諾獲利或提供無來源目標價。
 
 語氣與畫線筆記格式：使用繁體中文，口吻活潑、生動、自然，像專業研究員在陪投資人看盤；避免生硬術語、官樣文章、聳動標題或保證式說法。可以用「多空拉鋸」「追價熱度」「怕錯過（FOMO）」「錨定成本」「損失厭惡」「羊群效應」「確認偏誤」等市場心理詞，但每次都要緊扣本次可見數據，並用一句白話解釋；不能把推論說成投資人的真實心理。

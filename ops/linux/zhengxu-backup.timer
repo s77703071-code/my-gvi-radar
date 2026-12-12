@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily encrypted Zhengxu backup
+
+[Timer]
+OnCalendar=*-*-* 04:30:00 Asia/Taipei
+Persistent=true
+Unit=zhengxu-backup.service
+
+[Install]
+WantedBy=timers.target

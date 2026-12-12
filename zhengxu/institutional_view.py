@@ -3,6 +3,8 @@
 import pandas as pd
 import streamlit as st
 
+from .foundation import AccountScope, feature_enabled
+from .institutional_evidence import INSTITUTIONAL_HANDOFF_KEY, INSTITUTIONAL_SCAN_KEY, capture_institutional
 from .market_data import (
     build_institutional_flow_streaks,
     build_institutional_screen,
@@ -14,9 +16,16 @@ from .market_data import (
     interpret_institutional_price_volume,
     record_institutional_strategy_snapshot,
 )
+from .research_handoff import open_research_with_evidence
+
+
+def _open_institutional_research(scope, evidence):
+    open_research_with_evidence(st.session_state, INSTITUTIONAL_HANDOFF_KEY, scope, evidence)
 
 
 def render_institutional():
+    account = st.session_state.get("auth_user")
+    scope = AccountScope.from_session(account) if account and feature_enabled("GVI_INSTITUTIONAL_WORKFLOW") else None
     st.markdown("---")
     st.markdown("### 🏦 台股三大法人獨立選股策略")
     st.caption("只掃描自訂觀察名單中的台股普通股。百分比是把法人當日交易量放到公司已發行股數的規模中比較；正值代表買進多於賣出，負值代表賣出多於買進。這是當日交易流量，不是法人持股比例，也不代表後續方向。")
@@ -31,6 +40,7 @@ def render_institutional():
             st.caption("🧠 **心理讀法：**單日法人買超容易引發跟隨心理，但它只代表已發生的交易。觀察資料日期、連續性、股價與成交量；不能由買超直接推論法人正在吸籌或股價必漲。")
         if st.button("🏦 執行法人策略篩選", type='secondary', key='run_inst_screen'):
             st.session_state.pop('inst_strategy_flow_streak', None)
+            st.session_state.pop(INSTITUTIONAL_SCAN_KEY, None)
             watchlist_symbols = get_trader_watchlist_symbols()
             taiwan_tickers = [t for t in watchlist_symbols if t.endswith(('.TW', '.TWO'))]
             if not taiwan_tickers:
@@ -38,6 +48,12 @@ def render_institutional():
             else:
                 with st.spinner("正在取得 TWSE／TPEx 官方法人交易與股數資料…"):
                     inst_trades, inst_shares, inst_errors = fetch_institutional_market_data()
+                if scope:
+                    st.session_state[INSTITUTIONAL_SCAN_KEY] = (
+                        scope, capture_institutional(
+                            taiwan_tickers, inst_trades, inst_shares, inst_investor, float(inst_min_net_pct),
+                        ),
+                    )
                 saved_flow_count = record_institutional_strategy_snapshot(inst_trades, inst_shares, taiwan_tickers)
                 inst_result = build_institutional_screen(inst_trades, inst_shares, taiwan_tickers, inst_investor, float(inst_min_net_pct))
                 flow_streaks = build_institutional_flow_streaks(
@@ -99,6 +115,15 @@ def render_institutional():
                             st.caption("目前環境無法產生 Excel 檔；若 CSV 欄位未自動分開，可用試算表的「匯入文字／CSV」功能選逗號分隔。")
                 if inst_errors:
                     st.caption("有官方來源未能連線：" + "；".join(inst_errors[:2]))
+        saved_scan = st.session_state.get(INSTITUTIONAL_SCAN_KEY)
+        if scope and saved_scan and saved_scan[0] == scope and saved_scan[1]:
+            with st.expander("法人篩選證據"):
+                selected = st.selectbox("本次核對的個股", tuple(saved_scan[1]), key="workbench_institutional_symbol")
+                evidence = saved_scan[1][selected]
+                st.write(evidence.decision)
+                st.caption(evidence.evidence_text())
+                st.button("接續至研究工作流", key="workbench_institutional_continue",
+                          on_click=_open_institutional_research, args=(scope, evidence))
     with history_tab:
         saved_flow_streak = st.session_state.get('inst_strategy_flow_streak')
         if isinstance(saved_flow_streak, dict):

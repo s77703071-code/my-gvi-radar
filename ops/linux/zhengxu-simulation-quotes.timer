@@ -1,0 +1,11 @@
+[Unit]
+Description=Zhengxu simulation Taiwan closing quote scheduling
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 14..19:07,37:00 Asia/Taipei
+Persistent=true
+AccuracySec=20s
+Unit=zhengxu-worker@simulation-quotes.service
+
+[Install]
+WantedBy=timers.target

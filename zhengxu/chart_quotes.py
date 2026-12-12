@@ -1,5 +1,6 @@
 """Validate chart quotes and preserve the last usable response per view."""
 
+from datetime import datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -14,8 +15,48 @@ from .quote_contract import MarketQuote, QuoteKind, QuoteStatus
 CHART_QUOTE_SOURCE = "Yahoo Finance"
 
 
-def _current_chart_frame(ticker, config):
-    frame = yf.download(ticker, period=config["p"], interval=config["i"], progress=False)
+CALENDAR_PERIODS = {"1季": 3, "半年": 6, "1年": 12}
+
+
+def calendar_period_start(date, months):
+    date = pd.Timestamp(date)
+    first_month = (date.month - 1) // months * months + 1
+    return date.replace(month=first_month, day=1)
+
+
+def _aggregate_monthly_bars(frame, months, first_day, last_day):
+    month_index = frame.index.tz_localize(None).to_period("M")
+    # One valid source bar is required for every month in the calendar period.
+    usable = ~month_index.duplicated(keep=False)
+    usable &= np.isfinite(frame["Volume"]) & frame["Volume"].ge(0)
+    frame = frame.loc[usable]
+    month_index = month_index[usable]
+    bucket_ends = pd.DatetimeIndex([
+        calendar_period_start(date, months) + pd.offsets.MonthEnd(months)
+        for date in month_index.to_timestamp()
+    ])
+    grouped = frame.groupby(bucket_ends)
+    rules = {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
+    if "Adj Close" in frame.columns:
+        rules["Adj Close"] = "last"
+    result = grouped.agg(rules).loc[grouped.size().eq(months)]
+    result.index.name = frame.index.name
+    result = result.loc[result.index <= last_day]
+    if first_day is not None:
+        result = result.loc[result.index.map(lambda date: calendar_period_start(date, months)) >= first_day]
+    return result
+
+
+def download_chart_history(ticker, config, *, start=None, end=None):
+    """Download one price history. The optional end date is inclusive."""
+    months = config.get("calendar_months")
+    options = {name: config[name] for name in ("auto_adjust",) if name in config}
+    if start is None:
+        options["period"] = config["p"]
+    else:
+        options["start"] = f"{pd.Timestamp(start):%Y-%m-%d}"
+        options["end"] = f"{pd.Timestamp(end) + pd.Timedelta(days=1):%Y-%m-%d}"
+    frame = yf.download(ticker, interval=config["i"], progress=False, **options)
     if not isinstance(frame, pd.DataFrame) or not isinstance(frame.index, pd.DatetimeIndex):
         return None
     if isinstance(frame.columns, pd.MultiIndex):
@@ -30,11 +71,22 @@ def _current_chart_frame(ticker, config):
     valid = frame.index.notna() & np.isfinite(quote).all(axis=1) & (quote > 0).all(axis=1)
     valid &= frame["High"].ge(quote.max(axis=1)) & frame["Low"].le(quote.min(axis=1))
     frame = frame.loc[valid].sort_index(kind="stable")
-    return frame.loc[~frame.index.duplicated(keep="last")] if not frame.empty else None
+    if months and not frame.empty:
+        timezone = "Asia/Taipei" if ticker.endswith((".TW", ".TWO")) else "America/New_York"
+        last_day = pd.Timestamp(datetime.now(ZoneInfo(timezone)).date()) - pd.Timedelta(days=1)
+        if end is not None:
+            last_day = min(last_day, pd.Timestamp(end))
+        frame = _aggregate_monthly_bars(frame, months, pd.Timestamp(start) if start is not None else None, last_day)
+    frame = frame.loc[~frame.index.duplicated(keep="last")]
+    return frame if not frame.empty else None
+
+
+def _current_chart_frame(ticker, config):
+    return download_chart_history(ticker, config)
 
 
 def load_chart_quote(ticker, config):
-    key = (ticker, config["p"], config["i"])
+    key = (ticker, config["p"], config["i"], config.get("auto_adjust"), config.get("calendar_months"))
     cache = st.session_state.setdefault("public_chart_quote_cache", {})
     previous = cache.get(key)
     try:
