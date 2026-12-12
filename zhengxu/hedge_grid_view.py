@@ -447,6 +447,9 @@ def render_hedge_grid_follow_up(account, archive, run_id):
                                   index=pd.DatetimeIndex(inputs["dates"]))
             with st.expander("歷史壓力紀錄"):
                 _render_historical_stress(result, benchmark, inputs["market_symbol"], observed)
+        if st.toggle("查看續查期間的模擬成交", key=f"{key}_fills_open"):
+            render_grid_fill_log(result, STRATEGIES, inputs, key=f"{key}_fills", after=parent,
+                                 default_strategy=f"hedge_{inputs['hedge_plan']['mode']}")
         st.download_button("下載續查快照 JSON",json_bytes(evidence.archive),
                            file_name=f"hedge-grid-{evidence.archive['input_digest'][:12]}.json",
                            mime="application/json",key=f"{key}_download")
