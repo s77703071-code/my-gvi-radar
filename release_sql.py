@@ -33,6 +33,7 @@ INSTALL = (
     "monitoring_install.sql",
 )
 PAUSE = (
+    "simulation_shared_close_pause.sql",
     "competition_taiwan_close_sync_pause.sql",
     "competition_short_ai_pause.sql",
     "competition_short_recap_pause.sql",
@@ -124,6 +125,7 @@ RELEASE_BATCHES = {
     "us-close": ReleaseBatch(("us_market_closes_enable.sql", "us_market_closes_worker.sql"),
                              ("us_market_closes_pause.sql",)),
     "simulation": paired_batch("simulation_ledger", "replay_journal", "trade_journal"),
+    "simulation-shared-close": paired_batch("simulation_shared_close"),
     "replay-journal": paired_batch("replay_journal"),
     "member-education": paired_batch("member_benefits", "member_store", "education"),
     "education-progress": paired_batch("education_progress"),
@@ -159,7 +161,8 @@ RELEASE_BATCHES = {
     "background": ReleaseBatch(
         ("background_admin_enable.sql", "monitoring_enable.sql", "background_worker_role.sql",
          "background_quote_worker_role.sql", "simulation_ledger_quote_role.sql"),
-        ("monitoring_pause.sql", "background_quote_pause.sql", "background_pause.sql", "background_workers_pause.sql"),
+        ("monitoring_pause.sql", "simulation_shared_close_pause.sql", "background_quote_pause.sql",
+         "background_pause.sql", "background_workers_pause.sql"),
     ),
     "competition-schedule": ReleaseBatch(
         ("competition_scheduler_role.sql", "competition_settlement_scheduler_enable.sql",
@@ -171,6 +174,7 @@ RELEASE_BATCHES = {
 
 
 OPTIONAL_INSTALL = {
+    "simulation-shared-close": ("simulation_shared_close_install.sql",),
     "competition-taiwan-close-sync": ("competition_taiwan_close_sync_install.sql",),
     "account-session-guard": ("account_session_guard_install.sql",),
     "account-deletion-request": ("account_deletion_request_install.sql",),

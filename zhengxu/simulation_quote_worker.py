@@ -1,7 +1,9 @@
 """Load fresh official closes using the existing pilot publisher contract."""
 
 import argparse
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
+from functools import partial
 import os
 import subprocess
 from uuid import UUID
@@ -12,7 +14,7 @@ import requests
 from .background_worker import run_sql
 from .foundation import feature_enabled
 from .official_close import (
-    OfficialCloseMissing, PILOT_SOURCES, TAIPEI, fetch_official_close, fetch_taiwan_market_close,
+    OfficialClose, OfficialCloseMissing, PILOT_SOURCES, TAIPEI, fetch_official_close, fetch_taiwan_market_close,
 )
 
 
@@ -22,12 +24,22 @@ SELECT gvi_simulation_private.ingest_official_close(
 );
 """
 CLAIM_QUOTE = "SELECT gvi_background_private.claim_quote_job();"
+READ_SHARED = "SELECT gvi_market_close_private.read_simulation_taiwan_close(:'symbol', statement_timestamp());"
 COMPLETE_QUOTE = """
 SELECT gvi_background_private.complete_quote_job(
     :'job_id'::uuid, :'lease'::uuid, :'outcome', nullif(:'day','')::date,
     nullif(:'price','')::numeric, nullif(:'observed','')::timestamptz
 );
 """
+
+
+def read_shared_or_public_close(symbol, fallback, *, execute=run_sql):
+    row = execute(READ_SHARED, (("symbol", symbol),))
+    if not row:
+        return fallback(symbol)
+    close = json.loads(row)
+    return OfficialClose(date.fromisoformat(close["trading_day"]), Decimal(close["price"]),
+                         datetime.fromisoformat(close["observed_at"]))
 
 
 def write_quote(symbol, quote):
@@ -104,6 +116,8 @@ def main():
         parser.error("請為獨立的行情工作帳號設定 PGHOST 與 PGSSLMODE=verify-full。")
     read_close = fetch_taiwan_market_close if feature_enabled("GVI_TAIWAN_MARKET_CLOSES") else fetch_official_close
     if args.background:
+        if feature_enabled("GVI_SIMULATION_SHARED_CLOSES"):
+            read_close = partial(read_shared_or_public_close, fallback=read_close)
         try:
             outcomes = refresh_scheduled(4, read_close=read_close)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
