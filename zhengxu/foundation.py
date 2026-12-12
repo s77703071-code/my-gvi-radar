@@ -4,7 +4,16 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 import os
+from urllib.parse import urlsplit
 from uuid import UUID
+
+
+FORMAL_FRONTEND_FEATURES = frozenset({
+    "GVI_GRID_WORKSPACE",
+    "GVI_HEDGE_GRID",
+    "GVI_RESEARCH_JOURNAL",
+    "GVI_RESEARCH_STRATEGY_ARCHIVE",
+})
 
 
 @dataclass(frozen=True)
@@ -32,7 +41,20 @@ def cloud_identifier(value):
 
 
 def feature_enabled(name):
-    return os.environ.get(name) == "1"
+    configured = os.environ.get(name)
+    if configured is not None:
+        return configured == "1"
+    if name not in FORMAL_FRONTEND_FEATURES:
+        return False
+
+    import streamlit as st
+
+    # This controls frontend visibility. The data APIs still enforce access.
+    try:
+        address = urlsplit(st.context.url or "")
+    except ValueError:
+        return False
+    return address.scheme == "https" and address.netloc == "my-gvi.streamlit.app"
 
 
 class Failure(str, Enum):
