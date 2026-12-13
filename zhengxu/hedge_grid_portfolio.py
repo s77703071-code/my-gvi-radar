@@ -41,8 +41,6 @@ def grid_portfolio_context(ledger, reserve, *, observed_at=None, performance_arc
     budget = cash_budget(assets,settings)
     cash_share = exposure.share(assets.cash)
     invested = 1 - cash_share if cash_share is not None else None
-    if exposure.denominator is not None and not assets.cash.count:
-        invested = Decimal(1)
     peak_symbol = (exposure.share(exposure.symbols[0].valuation)
                    if exposure.symbols and not exposure.unidentified else None)
     observed = observed_at or datetime.now(timezone.utc)
@@ -78,7 +76,7 @@ def grid_portfolio_context(ledger, reserve, *, observed_at=None, performance_arc
         source, assets.total.subtotal, assets.total.count > 0 and not assets.total.incomplete,
         budget.available, budget.covers(reserve), peak_symbol, invested,
         tuple((group.label, exposure.share(group.valuation)) for group in exposure.classes),
-        allocation_check(exposure,settings), snapshot_value,
+        allocation_check(exposure, settings) if cash_share is not None else (), snapshot_value,
         latest, deepest, level, stamp.isoformat() if stamp is not None else None,
         observed.astimezone(TAIPEI).strftime("%Y-%m-%d %H:%M"),
         performance_archive is not None,
