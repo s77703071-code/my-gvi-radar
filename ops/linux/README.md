@@ -83,3 +83,5 @@ AI 空單選用批次 competition-short-ai 須先啟用原競賽 AI、空單發�
 競賽空單帳號匯出由 competition-short-account-export 提供。請使用能處理事後日誌紀錄的應用程式版本。成交以帳本、賽事及操作識別對回筆記、AI 成交或風控回補。成交按成交時間、筆記按保存時間，各自套用同一 UTC 匯出範圍。讀取筆記還須有帳號的交易日誌權限。暫停匯出可執行該批次 pause，保留帳本與筆記。
 
 對沖網格背景巡檢可補查多個已收盤交易日。每個符合原門檻的變化都保存當時決策所用日期、變化前後的相關係數、研究快照與風險序列指紋。部署時核對介面、`hedge-grid-watch` 資料庫批次、工作程式版本及計時器。回復先停計時器，再暫停批次，保留已產生的通知證據。舊版通知仍可開啟原研究。
+
+狀態為 `data_unavailable` 時，可從計時器的執行紀錄查閱原因。`archive_replay_failed` 表示原快照未通過重跑核對，`market_history_unavailable` 表示行情來源未回傳可核對資料，`calendar_session_unavailable` 表示尚未取得已收盤交易日，`evaluation_failed` 表示其他執行錯誤。原因碼可公開於驗收紀錄，工作程式只輸出固定文字。

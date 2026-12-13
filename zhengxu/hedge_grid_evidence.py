@@ -65,6 +65,10 @@ class HedgeHistoryRevision(ValueError):
     pass
 
 
+class HedgeArchiveReplayError(ValueError):
+    """The saved evidence could not be validated before reading new history."""
+
+
 def _digest(payload):
     return sha256(json_bytes(payload)).hexdigest()
 
@@ -339,9 +343,12 @@ def verify_hedge_grid_archive(archive, expected_symbol=None):
 
 
 def extend_hedge_grid_archive(archive, expected_symbol, end, names, *, read_history=read_hedge_grid_history):
-    previous, matches = replay_hedge_grid_archive(archive,expected_symbol)
+    try:
+        previous, matches = replay_hedge_grid_archive(archive,expected_symbol)
+    except ValueError as error:
+        raise HedgeArchiveReplayError(str(error)) from error
     if not matches:
-        raise ValueError("原快照重跑結果有差異，暫停續查。")
+        raise HedgeArchiveReplayError("原快照重跑結果有差異，暫停續查。")
     inputs = archive["input"]
     start, through = map(date.fromisoformat,(inputs["dates"][0],inputs["dates"][-1]))
     if end <= through:
