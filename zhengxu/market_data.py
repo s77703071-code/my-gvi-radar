@@ -25,6 +25,7 @@ from .storage import (
     CACHE_TTL,
     DB_FILE,
 )
+from .taiwan_index import TAIEX_SOURCE, read_taiex_history
 
 
 def parse_roe(raw_roe):
@@ -1540,8 +1541,11 @@ def signature_save_to_db(t):
         st.error(f"❌ 數據寫入資料庫失敗 [{t}]: {e}")
 
 
+@st.cache_data(ttl=300, show_spinner=False)
 def _fetch_market_index_history(symbol, period):
     try:
+        if symbol == "^TWII":
+            return read_taiex_history()
         history = yf.Ticker(symbol).history(period=period, interval="1d", auto_adjust=False)
     except Exception:
         return None
@@ -1553,10 +1557,17 @@ def _fetch_market_index_history(symbol, period):
         return None
     closes = pd.to_numeric(history["Close"], errors="coerce")
     valid = history.index.notna() & np.isfinite(closes) & (closes > 0)
-    return history.loc[valid].sort_index(kind="stable") if valid.any() else None
+    if not valid.any():
+        return None
+    result = history.loc[valid].sort_index(kind="stable")
+    result.attrs.update(quote_source="Yahoo Finance 日線", quote_retrieved_at=pd.Timestamp.now(tz="Asia/Taipei"))
+    return result
 
 
-def _market_index_history(symbol, period="5d"):
+INDEX_HISTORY_PERIOD = "1mo"
+
+
+def _market_index_history(symbol, period=INDEX_HISTORY_PERIOD):
     key = (symbol, period)
     cache = st.session_state.setdefault("public_market_index_cache", {})
     previous = cache.get(key)
@@ -1569,12 +1580,27 @@ def _market_index_history(symbol, period="5d"):
     if history is None:
         return None
     displayed = history.copy()
-    displayed.attrs["quote_stale"] = stale
+    displayed.attrs["quote_stale"] = stale or history.attrs.get("quote_stale", False)
     return displayed
 
 
-def _market_index_snapshot(symbol, *, include_status=False):
-    history = _market_index_history(symbol)
+def market_index_caption(trading_day, attrs, *, source, missing_previous=False):
+    pieces = [attrs.get("quote_source", source), f"資料日 {trading_day:%Y-%m-%d}"]
+    if checked := attrs.get("quote_retrieved_at"):
+        pieces.append(f"取得 {checked:%m/%d %H:%M}（台北）")
+    if attrs.get("quote_stale"):
+        pieces.append("未更新，沿用最後已核對資料")
+    if missing_previous:
+        pieces.append("缺前期資料")
+    return " · ".join(pieces)
+
+
+def _market_index_snapshot(symbol, *, include_status=False, include_details=False):
+    return _summarize_market_index(_market_index_history(symbol), include_status=include_status,
+                                   include_details=include_details)
+
+
+def _summarize_market_index(history, *, include_status=False, include_details=False):
     if history is None:
         return None
     closes = pd.to_numeric(history["Close"], errors="coerce")
@@ -1592,6 +1618,8 @@ def _market_index_snapshot(symbol, *, include_status=False):
         if isfinite(percent):
             change, percentage = points, percent
     snapshot = value, change, percentage, closes.index[-1].date()
+    if include_details:
+        return snapshot, history.attrs
     return (*snapshot, history.attrs.get("quote_stale", False)) if include_status else snapshot
 
 
@@ -1603,20 +1631,23 @@ WORKBENCH_INDEXES = (
 )
 
 
-def _market_overview_snapshots(*, include_status=False):
+def _market_overview_snapshots(*, include_status=False, include_details=False, histories=None):
+    if histories is None:
+        histories = {symbol: _market_index_history(symbol) for _, symbol, _ in WORKBENCH_INDEXES}
     snapshots = {}
     for label, symbol, _ in WORKBENCH_INDEXES:
-        snapshot = _market_index_snapshot(symbol, include_status=include_status)
+        snapshot = _summarize_market_index(histories.get(symbol), include_status=include_status,
+                                           include_details=include_details)
         if snapshot is not None:
             snapshots[label] = snapshot
     return snapshots
 
 
-def _render_market_overview(compact=False):
+def _render_market_overview(compact=False, *, histories=None):
     if not compact:
         st.subheader("台美市場概況")
-        st.caption("來源 Yahoo Finance 日線。依各市場交易日顯示，可能延遲；變動相較前一筆可用資料。")
-    index_data = _market_overview_snapshots(include_status=True)
+        st.caption("依資料日呈現日線，漲跌相較上一筆可用資料。")
+    index_data = _market_overview_snapshots(include_details=True, histories=histories)
     snapshots = {}
     for column, (label, symbol, description) in zip(st.columns(4), WORKBENCH_INDEXES):
         with column:
@@ -1624,12 +1655,12 @@ def _render_market_overview(compact=False):
             if snapshot is None:
                 st.metric(label if compact else f"{label} ({symbol})", "資料暫缺", help=description)
                 continue
-            value, change, percentage, trading_day, stale = snapshot
+            (value, change, percentage, trading_day), attrs = snapshot
             snapshots[label] = value, change, percentage, trading_day
             delta = f"{change:+.2f} ({percentage:+.2f}%)" if change is not None else None
             st.metric(label if compact else f"{label} ({symbol})", f"{value:,.2f}", delta, help=description)
-            st.caption(f"資料日 {trading_day:%Y-%m-%d}" + (" · 未更新，沿用前值" if stale else "")
-                       + (" · 缺前期資料" if change is None else ""))
+            source = TAIEX_SOURCE if symbol == "^TWII" else "Yahoo Finance 日線"
+            st.caption(market_index_caption(trading_day, attrs, source=source, missing_previous=change is None))
     return snapshots
 
 

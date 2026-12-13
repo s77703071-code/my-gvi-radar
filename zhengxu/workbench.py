@@ -21,11 +21,14 @@ from .hedge_view import render_hedge
 from .module_registry import DUAL_GRID_MODULE, EDUCATION, GRID_COMPARE, GRID_PAGE_KEY, GRID_PAGES, GRID_WORKSPACE
 from .notifications_view import render_notifications
 from .market_data import (
+    INDEX_HISTORY_PERIOD,
     WORKBENCH_INDEXES,
     _market_index_history,
     _render_market_overview,
     get_trader_watchlist_symbols,
+    market_index_caption,
 )
+from .taiwan_index import TAIEX_SOURCE
 from .portfolio import (
     PILOT_INCOME_CORRECTION_STATE,
     PILOT_INCOME_STATE,
@@ -141,7 +144,7 @@ def _submit_workbench_search():
         st.session_state["workbench_search_error"] = True
 
 
-def _render_workbench_header():
+def _render_workbench_header(histories=None):
     with st.container(key="workbench_topbar"):
         search, quotes = st.columns([1, 3], vertical_alignment="center")
         with search:
@@ -155,16 +158,17 @@ def _render_workbench_header():
             if st.session_state.get("workbench_search_error"):
                 st.warning("請輸入股票代碼，例如 2330.TW 或 NVDA。")
         with quotes:
-            _render_market_overview(compact=True)
+            _render_market_overview(compact=True, histories=histories)
 
 
-def _render_workbench_market_trend(account):
+def _render_workbench_market_trend(account, histories=None):
     st.subheader("大盤走勢分析")
     symbols = {name: ticker for name, ticker, _ in WORKBENCH_INDEXES}
     label = st.radio("選擇市場指數", list(symbols), horizontal=True, key="workbench_index",
                      label_visibility="collapsed")
     symbol = symbols[label]
-    history = _market_index_history(symbol, "1mo")
+    history = (_market_index_history(symbol, INDEX_HISTORY_PERIOD) if histories is None
+               else histories.get(symbol))
     if history is None:
         st.info("大盤走勢資料暫缺。")
         return
@@ -206,8 +210,8 @@ def _render_workbench_market_trend(account):
     plot.update_layout(height=465, margin=dict(l=8, r=12, t=35, b=36), template="plotly_white",
                        showlegend=len(closes) >= 5, legend=dict(orientation="h", y=1.13),
                        dragmode="pan", newshape=dict(line=dict(color="#d04d38", width=2)))
-    freshness = "未更新，沿用最後有效資料" if history.attrs.get("quote_stale") else "資料可能延遲"
-    st.caption(f"Yahoo Finance 日線 · 最新可用交易日 {closes.index[-1].date():%Y-%m-%d} · {freshness}")
+    source = TAIEX_SOURCE if symbol == "^TWII" else "Yahoo Finance 日線"
+    st.caption(market_index_caption(closes.index[-1].date(), history.attrs, source=source))
     render_chart_workspace(plot, account["id"], f"index:{symbol}", f"{label} K 線與技術指標")
 
 
@@ -448,7 +452,8 @@ def _render_investment_workbench(account, explanation_style):
     """, unsafe_allow_html=True)
     cloud = _is_portfolio_pilot(account)
     with st.container(key="zhengxu_workbench"):
-        _render_workbench_header()
+        index_histories = {symbol: _market_index_history(symbol) for _, symbol, _ in WORKBENCH_INDEXES}
+        _render_workbench_header(index_histories)
         with st.container(key="workbench_hero"):
             st.title("投資工作台")
             st.caption("正序 · 投資，從理解開始")
@@ -472,7 +477,7 @@ def _render_investment_workbench(account, explanation_style):
             with st.container(key="workbench_middle"):
                 market, research_tools = st.columns([2.15, 1])
                 with market.container(border=True, key="workbench_card_market", height="stretch"):
-                    _render_workbench_market_trend(account)
+                    _render_workbench_market_trend(account, index_histories)
                 with research_tools.container(border=True, key="workbench_card_tools", height="stretch"):
                     _render_workbench_shortcuts(cloud, account)
         with pages[1]:
