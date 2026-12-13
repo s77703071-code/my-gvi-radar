@@ -6,6 +6,7 @@ from decimal import Decimal
 import json
 import os
 import subprocess
+import sys
 from time import monotonic
 from uuid import UUID
 
@@ -14,7 +15,9 @@ import pandas as pd
 
 from .background_worker import run_sql
 from .asset_state import ledger_number
-from .hedge_grid_evidence import HedgeHistoryRevision, NoNewHedgeSession, extend_hedge_grid_archive
+from .hedge_grid_evidence import (HedgeArchiveReplayError, HedgeHistoryRevision, NoNewHedgeSession,
+                                  extend_hedge_grid_archive)
+from .hedge_grid_history import HedgeGridHistoryUnavailable
 from .hedge_grid_history_codec import hedge_archive_byte_limit
 from .hedge_grid_study import STRATEGIES, meets_inverse_correlation
 from .research_strategy_evidence import json_bytes
@@ -65,6 +68,7 @@ def evaluate(archive, *, now=None, calendar_end=completed_end, extend=extend_hed
         return "limit_reached",None,[]
     candidate = calendar_end(inputs["exchange"],now if now is not None else pd.Timestamp.now(tz="UTC"))
     if candidate is None:
+        print("hedge-grid-watch: calendar_session_unavailable", file=sys.stderr)
         return "data_unavailable",None,[]
     end = min(limit,candidate)
     if end<=last:
@@ -93,7 +97,14 @@ def tick(execute=run_sql, check=evaluate):
     watch, lease = (str(UUID(claim[key])) for key in ("watch","lease"))
     try:
         status,report,alerts = check(claim["archive"])
-    except (ArithmeticError,KeyError,TypeError,ValueError,RuntimeError):
+    except (ArithmeticError,KeyError,TypeError,ValueError,RuntimeError) as error:
+        # Emit a fixed reason code without exception text or any study/account data.
+        reason = "evaluation_failed"
+        if isinstance(error, HedgeArchiveReplayError):
+            reason = "archive_replay_failed"
+        elif isinstance(error, HedgeGridHistoryUnavailable):
+            reason = "market_history_unavailable"
+        print(f"hedge-grid-watch: {reason}", file=sys.stderr)
         status,report,alerts = "data_unavailable",None,[]
     encoded = json_bytes(report).hex() if report is not None else None
     expression = "null::jsonb" if encoded is None else f"convert_from(decode('{encoded}','hex'),'UTF8')::jsonb"
