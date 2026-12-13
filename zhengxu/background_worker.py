@@ -19,7 +19,7 @@ def run_sql(query, variables=()):
         arguments.extend(("-v", f"{name}={value}"))
     result = subprocess.run(
         arguments, input="SET statement_timeout='50s';\nSET lock_timeout='5s';\n" + query,
-        text=True, check=True, capture_output=True, timeout=60,
+        text=True, encoding="utf-8", check=True, capture_output=True, timeout=60,
     )
     return result.stdout.strip()
 
