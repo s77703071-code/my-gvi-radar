@@ -22,7 +22,9 @@
 
 對沖網格巡檢須先有原研究封存、雙策略網格帳號權限與站內通知權限。選用批次 hedge-grid-watch 設定啟用後，會員從日誌重跑驗證的結果選擇訂閱。工作每次領取一個租約，只讀已訂閱研究並核對最新已收盤的公開日線。反向相關由符合原門檻轉為未達門檻時寫入站內提醒。遇到缺日、停牌、公司事件修訂或尚未收盤時保留最後驗證結果。回復時先停計時器，再執行 hedge-grid-watch 的 pause，撤回執行權並使進行中的租約失效。原研究及已完成的巡檢資料仍可於恢復後讀回。
 
-各服務的 `/etc/zhengxu/workers/<工作>.env` 由主機管理者設定，檔案僅 root 可讀。每檔填入 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER`、`PGPASSWORD`、`PGSSLROOTCERT` 和 `GVI_WORKER_LOGIN_ROLE`。憑證檔需允許服務讀取。使用可驗證伺服器名稱及 TLS 的直連路徑。登入角色只授予表中指定的群組角色，不授予資料表、管理員或其他角色的權限。競賽 AI 另填 `GEMINI_API_KEY` 及 `GVI_COMPETITION_GEMINI_MODELS`。美股另填 `GVI_MASSIVE_OFFICIAL_CLOSE_KEY` 及 `GVI_US_CLOSE_SYMBOLS`。上述值由隔離和正式環境各自保管。
+各服務的 `/etc/zhengxu/workers/<工作>.env` 由主機管理者設定，檔案僅 root 可讀。每檔填入 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER`、`PGPASSWORD`、`PGSSLROOTCERT` 和 `GVI_WORKER_LOGIN_ROLE`。憑證檔需允許服務讀取。登入角色只授予表中指定的群組角色，不授予資料表、管理員或其他角色的權限。競賽 AI 另填 `GEMINI_API_KEY` 及 `GVI_COMPETITION_GEMINI_MODELS`。美股另填 `GVI_MASSIVE_OFFICIAL_CLOSE_KEY` 及 `GVI_US_CLOSE_SYMBOLS`。上述值由隔離和正式環境各自保管。
+
+連線可用可驗證伺服器名稱的直連，或從指定專案 **Connect** 取得的 Supavisor Session pooler。使用 Session pooler 時，專案須開啟 SSL Enforcement。連線埠使用 `5432`，`PGUSER` 使用 `<專用登入角色>.<project-ref>`，`GVI_WORKER_LOGIN_ROLE` 使用專用登入角色本名。資料庫管理者在該資料庫為該登入設定預設 `role` 為對應的工作群組角色。啟動器以 `verify-full` 驗證客戶端連線和伺服器名稱，並核對 `pg_stat_ssl`、登入、工作角色及其唯一的群組授權。每個環境各自執行啟動驗證，通過後才執行工作。更改專案 SSL Enforcement 會中斷現有的 pooler 連線，需另安排變更時段。
 
 常駐模擬行情可先使用共用台股正式收盤資料。以 `simulation-shared-close` 批次安裝並啟用工作角色權限後，在 `simulation-quotes.env` 設定 `GVI_SIMULATION_SHARED_CLOSES=1`。先核對已有成本設定的試行標的、收盤日和取價時間。共用資料未包含合格的當日收盤價時，工作沿用原公開來源。舊日收盤價不供當日模擬委託成交。回復時先移除該設定，再停用此批，既有行情工作及已保存的成交可繼續使用。
 
