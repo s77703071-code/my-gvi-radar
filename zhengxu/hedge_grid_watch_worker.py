@@ -1,10 +1,12 @@
 """Recheck saved hedge studies, using new completed sessions only."""
 
+from collections import Counter
 from datetime import date, timedelta
 from decimal import Decimal
 import json
 import os
 import subprocess
+from time import monotonic
 from uuid import UUID
 
 import exchange_calendars as calendars
@@ -20,6 +22,10 @@ from .research_strategy_evidence import json_bytes
 
 CLAIM = "SELECT gvi_hedge_grid_watch_private.claim();"
 MARKET_ZONES = {"XNYS":"America/New_York","XTAI":"Asia/Taipei"}
+MAX_WATCHES_PER_RUN = 4
+# The launcher stops after seven minutes. Leave the database's five-minute
+# lease window available to a check started near the end of this interval.
+CLAIM_WINDOW_SECONDS = 120
 
 
 def completed_end(exchange, now):
@@ -99,15 +105,29 @@ def tick(execute=run_sql, check=evaluate):
     return status if result=="t" else "stale"
 
 
+def run_batch(run_tick=tick, clock=monotonic):
+    deadline = clock() + CLAIM_WINDOW_SECONDS
+    results = Counter()
+    for _ in range(MAX_WATCHES_PER_RUN):
+        if clock() >= deadline:
+            break
+        status = run_tick()
+        if status == "idle":
+            break
+        results[status] += 1
+    return results
+
+
 def main():
     if not os.environ.get("PGHOST") or os.environ.get("PGSSLMODE")!="verify-full":
         return 1
     try:
-        status = tick()
+        results = run_batch()
     except (OSError,KeyError,TypeError,ValueError,subprocess.SubprocessError):
         print("對沖網格風險巡檢未完成。")
         return 1
-    print(f"對沖網格風險巡檢狀態 {status}")
+    summary = "、".join(f"{status} {count} 筆" for status, count in sorted(results.items()))
+    print(f"對沖網格風險巡檢狀態 {summary or 'idle'}")
     return 0
 
 
