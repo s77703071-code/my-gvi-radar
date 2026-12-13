@@ -77,6 +77,7 @@ def worker_environment(job, config):
     env.update(
         PATH=os.defpath,
         PGSSLMODE="verify-full",
+        PGGSSENCMODE="disable",
         PGCONNECT_TIMEOUT="8",
         PGAPPNAME=f"zhengxu-{job}",
         PGOPTIONS=f"-c role={role}",
