@@ -8,6 +8,11 @@ on:
       - "requirements.txt"
       - "zhengxu/**"
   workflow_dispatch:
+    inputs:
+      public_history:
+        description: "Check public historical market data from the hosted runner"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,3 +31,35 @@ jobs:
           python-version: "3.14"
       - run: python -m pip install -r requirements.txt
       - run: bash ops/linux/verify-hedge-worker.sh
+      - name: Check the public US history used by hedge research
+        if: ${{ inputs.public_history }}
+        run: |
+          python - <<'PY'
+          from datetime import date
+          import requests
+          import yfinance as yf
+          from zhengxu.hedge_grid_history import read_hedge_grid_history
+
+          start, end = date(2026, 4, 1), date(2026, 12, 11)
+          response = requests.get("https://query1.finance.yahoo.com/v8/finance/chart/SPY",
+                                  params={"range": "5d", "interval": "1d"}, timeout=10)
+          print(f"Public Yahoo chart HTTP status: {response.status_code}")
+          for ticker in ("SPY", "SH", "^GSPC"):
+              try:
+                  bars = yf.Ticker(ticker).history(start=start.isoformat(), end="2026-12-12", interval="1d",
+                                                  actions=True, auto_adjust=False, raise_errors=True, timeout=10)
+              except Exception as error:
+                  print(f"{ticker}: Yahoo history failed with {type(error).__name__}")
+              else:
+                  print(f"{ticker}: Yahoo history returned {len(bars)} rows")
+
+          history = read_hedge_grid_history("SPY", "SH", start, end)
+          assert history.exchange_reference == "XNYS"
+          assert set(history.histories) == {"SPY", "SH"}
+          assert history.market_symbol == "^GSPC"
+          assert len(history.market) > 80
+          assert all(bars.index.equals(history.market.index) for bars in history.histories.values())
+          assert history.market.index[0].date() == start
+          assert history.market.index[-1].date() == end
+          print(f"PASS SPY, SH and ^GSPC share {len(history.market)} verified sessions from {start} to {end}.")
+          PY
