@@ -150,6 +150,8 @@ def _render_grid_portfolio(context):
         _portfolio_money("保留現金後可用預算", context.cash_available)
         if context.invested_share is not None:
             st.write(f"非現金曝險 {_percent(context.invested_share):.2f}%")
+        else:
+            st.caption("現金或估值資料不足，暫無法核對非現金曝險與配置偏離。")
         if context.concentration is not None:
             st.write(f"最大單一持倉占比 {_percent(context.concentration):.2f}%")
         if context.allocation_deviations:

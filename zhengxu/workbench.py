@@ -238,7 +238,8 @@ def _render_workbench_portfolio_summary(account, cloud):
     if not total.incomplete and total.subtotal:
         stock_share = (f"{assets.stock.subtotal / total.subtotal:.2%}"
                        if assets.stock.subtotal is not None else "0.00%")
-        cash_share = (assets.cash.subtotal or 0) / total.subtotal
+        if assets.cash.subtotal is not None:
+            cash_share = assets.cash.subtotal / total.subtotal
     stock_card.metric("股票市值占比", stock_share)
     render_cash_valuation(cash_card, assets.cash, share=cash_share)
     if total.incomplete:
