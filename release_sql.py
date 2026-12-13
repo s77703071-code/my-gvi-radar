@@ -64,6 +64,7 @@ PAUSE = (
     "market_closes_pause.sql",
     "platform_access_pause.sql",
     "monitoring_pause.sql",
+    "background_quote_pause.sql",
     "background_pause.sql",
     "notifications_pause.sql",
     "community_pause.sql",
@@ -126,6 +127,10 @@ RELEASE_BATCHES = {
                              ("us_market_closes_pause.sql",)),
     "simulation": paired_batch("simulation_ledger", "replay_journal", "trade_journal"),
     "simulation-paper": paired_batch("simulation_ledger"),
+    "simulation-quotes": ReleaseBatch(
+        ("background_quote_worker_role.sql",),
+        ("background_quote_pause.sql",),
+    ),
     "simulation-shared-close": paired_batch("simulation_shared_close"),
     "replay-journal": paired_batch("replay_journal"),
     "member-education": paired_batch("member_benefits", "member_store", "education"),
