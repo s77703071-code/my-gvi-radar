@@ -122,6 +122,10 @@ def _number(row, field):
     return float(value) if value is not None and np.isfinite(value) else None
 
 
+def meets_inverse_correlation(correlation, minimum):
+    return correlation < 0 and -Decimal(str(correlation)) >= minimum
+
+
 def _target_fraction(mode, risk_cap, fixed, inverse_minimum, evidence, exposure, sleeve):
     correlation, primary_beta, hedge_beta = evidence
     if mode == "fixed":
@@ -130,7 +134,7 @@ def _target_fraction(mode, risk_cap, fixed, inverse_minimum, evidence, exposure,
         return risk_cap, "configured"
     if correlation is None:
         return ZERO, "insufficient_evidence"
-    if correlation >= 0 or -Decimal(str(correlation)) < inverse_minimum:
+    if not meets_inverse_correlation(correlation, inverse_minimum):
         return ZERO, "hedge_unsuitable"
     if mode == "market_beta":
         if primary_beta is None or hedge_beta is None:

@@ -4,8 +4,10 @@ from dataclasses import dataclass
 from decimal import Decimal
 import json
 
+from .asset_state import ledger_number
 from .grid_market_regime import MARKET_DECISION_REASONS
 from .hedge_grid_comparison import unhedged_grid_reference
+from .hedge_grid_study import meets_inverse_correlation
 from .research_ai import generate_content_with_retry
 from .research_strategy_evidence import json_bytes
 
@@ -47,6 +49,26 @@ def _recent_volatility(mark, window):
             f"最近 {window} 個共同交易日的日報酬標準差依序為 {reference:.2%} 與 {hedged:.2%}。")
 
 
+def _recent_correlation(mark, plan):
+    if mark["correlation"] is None or not mark["decision_as_of"]:
+        note = "最後一個樣本外交易日缺少可用的相關性證據。"
+        return note, note
+    coefficient = float.fromhex(mark["correlation"])
+    details = f"用截至 {mark['decision_as_of']} 收盤的資料，相關係數為 {coefficient:+.3f}。"
+    minimum = ledger_number(plan.get("minimum_inverse_correlation"))
+    if minimum is None or not 0 <= minimum <= 1:
+        note = "快照未記錄可用的反向相關門檻。"
+        return note, details + note
+    qualified = meets_inverse_correlation(coefficient, minimum)
+    plain = "最後一日的反向相關達到設定門檻。" if qualified else "最後一日的反向相關未達設定門檻。"
+    verdict = "符合" if qualified else "未達"
+    details += f"係數須為負且反向強度達 {minimum}，本次{verdict}門檻。"
+    if plan["mode"] in ("fixed", "dynamic"):
+        plain += "固定或動態配置仍依原規則。"
+        details += "此係數用於巡檢，部位仍依原配置規則。"
+    return plain, details
+
+
 def _historical_stress_review(record, strategy, baseline_name):
     up, down = record["up_sessions"], record["down_sessions"]
     if not up and not down:
@@ -78,7 +100,8 @@ def _historical_stress_review(record, strategy, baseline_name):
 def hedge_grid_observations(archive):
     result = archive["result"]
     paths = {path["strategy"]:path for path in result["paths"]}
-    selected_id = "hedge_" + archive["input"]["hedge_plan"]["mode"]
+    plan = archive["input"]["hedge_plan"]
+    selected_id = "hedge_" + plan["mode"]
     base_id = unhedged_grid_reference(selected_id)
     baseline_name = "未對沖的持倉與網格組合" if base_id == "portfolio_unhedged" else "未對沖的雙策略網格"
     base = paths[base_id]["metrics"]
@@ -96,15 +119,11 @@ def hedge_grid_observations(archive):
     dates = result["holdout"]
     dd_label = _direction(dd_base-dd_hedge,"回撤較小","回撤較大","回撤相同")
     nav_label = _direction(nav_delta,"淨值較高","淨值較低","淨值相同")
-    plain_volatility = technical_volatility = correlation = ""
+    plain_volatility = technical_volatility = plain_correlation = technical_correlation = ""
     if risk := result.get("risk_history"):
         mark = risk["strategies"][selected_id]["latest"]
         plain_volatility, technical_volatility = _recent_volatility(mark,risk["volatility_sessions"])
-        if mark["correlation"] is not None and mark["decision_as_of"]:
-            coefficient = float.fromhex(mark["correlation"])
-            correlation = f"最近一次研究截至 {mark['decision_as_of']} 的相關係數為 {coefficient:+.3f}。"
-            if selected_id in ("hedge_fixed","hedge_dynamic"):
-                correlation += "此係數用於巡檢，部位仍依原配置規則。"
+        plain_correlation, technical_correlation = _recent_correlation(mark, plan)
     base_stress, selected_stress = ({row["scenario"]:Decimal(row["change_pct"]) for row in result["stress"]
                                      if row["strategy"] == name} for name in (base_id,selected_id))
     stress_labels = {
@@ -140,9 +159,9 @@ def hedge_grid_observations(archive):
                                        f"額外成交成本 {cost:+,.2f}（{archive['input']['currency']}）。"),
         "failure":HedgeGridObservation("coverage_gaps" if unavailable else "stress_dependency",
                                        f"{stress_summary}。若避險標的同時下跌，原有保護可能減弱。"
-                                       f"{coverage if unavailable else ''}{plain_history}",
+                                       f"{coverage if unavailable else ''}{plain_correlation}{plain_history}",
                                        f"{numeric_stress}（依序為未對沖／對沖）。"
-                                       f"{coverage}{correlation}情境採期末部位並凍結交易。"
+                                       f"{coverage}{technical_correlation}情境採期末部位並凍結交易。"
                                        f"{stress_scope}{technical_history}"),
         "validation":HedgeGridObservation("one_holdout",f"兩種路徑比較使用相同的 {dates[2]} 個樣本外交易日。",
                                           f"樣本外期間 {dates[0]} 至 {dates[1]}，"

@@ -14,7 +14,7 @@ from .background_worker import run_sql
 from .asset_state import ledger_number
 from .hedge_grid_evidence import HedgeHistoryRevision, NoNewHedgeSession, extend_hedge_grid_archive
 from .hedge_grid_history_codec import hedge_archive_byte_limit
-from .hedge_grid_study import STRATEGIES
+from .hedge_grid_study import STRATEGIES, meets_inverse_correlation
 from .research_strategy_evidence import json_bytes
 
 
@@ -41,7 +41,7 @@ def correlation_alerts(marks, original_day, threshold):
         if correlation is None or not correlation.is_finite() or not -1 <= correlation <= 1:
             previous = None
             continue
-        inverse = correlation < 0 and -correlation >= threshold
+        inverse = meets_inverse_correlation(correlation, threshold)
         if (day > original_day and previous is not None and previous[2] and not inverse
                 and mark.decision_as_of is not None and mark.decision_as_of.date() == previous[0]):
             alerts.append({"trading_day":day.isoformat(),"previous_day":previous[0].isoformat(),
