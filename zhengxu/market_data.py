@@ -1568,10 +1568,12 @@ INDEX_HISTORY_PERIOD = "1mo"
 
 
 def _market_index_history(symbol, period=INDEX_HISTORY_PERIOD):
-    key = (symbol, period)
+    key = (symbol, period, "twse-confirmed") if symbol == "^TWII" else (symbol, period)
     cache = st.session_state.setdefault("public_market_index_cache", {})
     previous = cache.get(key)
     history = _fetch_market_index_history(symbol, period)
+    if symbol == "^TWII" and history is not None and history.attrs.get("quote_source") != TAIEX_SOURCE:
+        history = None
     stale = history is None or (previous is not None and history.index[-1].value < previous.index[-1].value)
     if stale:
         history = previous
