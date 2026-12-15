@@ -11,7 +11,6 @@ import yfinance as yf
 
 from .radar_risk import evaluate_radar_risk, risk_status
 from .radars import (
-    calculate_fcf_yield,
     calculate_gvi,
     calculate_momentum,
     score_gvi,
@@ -22,11 +21,8 @@ from .radars import (
 from .backtest import (
     run_ai_candidate_backtests,
 )
-from .dividend import (
-    _finite_number,
-    _free_cash_flow_from_statements,
-    _peg_from_company_data,
-)
+from .dividend import _finite_number
+from .qarp import read_qarp_inputs
 from .explanations import (
     build_price_volume_market_psychology,
     build_three_core_market_psychology_notes,
@@ -165,7 +161,7 @@ def render_stock_diagnosis(
         try:
             conn = sqlite3.connect(DB_FILE)
             c = conn.cursor()
-            c.execute("SELECT book_value, roe, gvi, close, bv_source, roe_source, updated_at FROM market_data WHERE ticker=?", (selected_stock,))
+            c.execute("SELECT book_value, roe, gvi, close, bv_source, roe_source, updated_at, mcap FROM market_data WHERE ticker=?", (selected_stock,))
             db_row = c.fetchone()
             conn.close()
 
@@ -184,7 +180,7 @@ def render_stock_diagnosis(
 
                 conn = sqlite3.connect(DB_FILE)
                 c = conn.cursor()
-                c.execute("SELECT book_value, roe, gvi, close, bv_source, roe_source, updated_at FROM market_data WHERE ticker=?", (selected_stock,))
+                c.execute("SELECT book_value, roe, gvi, close, bv_source, roe_source, updated_at, mcap FROM market_data WHERE ticker=?", (selected_stock,))
                 db_row = c.fetchone()
                 conn.close()
 
@@ -293,14 +289,12 @@ def render_stock_diagnosis(
                 momentum_window_text = f"最近最多 252 根{selected_tf} K 棒"
                 momentum_score = calculate_momentum(close_today, close_history)
 
-                fcf_main = _finite_number(info_obj_main.get('freeCashflow'))
-                fcf_basis_main = "yfinance 公司資料欄位"
-                if fcf_main is None:
-                    fcf_main, fcf_basis_main = _free_cash_flow_from_statements(stock_obj_main)
-                mcap_main = _finite_number(info_obj_main.get('marketCap'))
-                fcf_yield_main = calculate_fcf_yield(fcf_main, mcap_main)
-
-                peg_val_main, peg_basis_main = _peg_from_company_data(info_obj_main)
+                qarp = read_qarp_inputs(
+                    stock_obj_main, info_obj_main, cached_market_cap=db_row[7] if db_row else None,
+                    price=price_val, price_day=quote.as_of, include_dividend=show_radar_comparison,
+                )
+                fcf_main, fcf_basis_main = qarp.cash_flow.value, qarp.cash_flow.detail()
+                fcf_yield_main, peg_val_main = qarp.cash_flow_yield.value, qarp.peg.value
                 risk_findings = evaluate_radar_risk(
                     risk_history, timeframe=selected_tf, cache_updated=db_row[6] if db_row else None,
                     cache_ttl=CACHE_TTL, roe=roe_val, roe_source=roe_src,
@@ -345,8 +339,8 @@ def render_stock_diagnosis(
                     "GVI 價值雷達": f"每股淨值：{bv_src}；ROE：{roe_src}；股價：Yahoo Finance 行情資料。",
                     "動能突破雷達": f"Yahoo Finance 歷史收盤資料；比較{momentum_window_text}，至少需 50 根有效收盤資料。",
                     "QARP 現金流雷達": (
-                        f"自由現金流依據：{fcf_basis_main}；搭配 Yahoo Finance 市值計算參考值。若使用年度財報，期間可能較近四季資料更舊。"
-                        f"PEG 依據：{peg_basis_main}；估算只採年度盈餘成長，不以單季成長替代。"
+                        qarp.screening_detail()
+                        + "。年度財報期間可能較近四季資料更舊；PEG 若為估算不代表未來成長。"
                     ),
                 }
                 compact_psychology = {
@@ -473,6 +467,19 @@ def render_stock_diagnosis(
                     with diag_c1:
                         st.markdown(compact_core_html, unsafe_allow_html=True)
                         st.caption("研究比對分數不是勝率、報酬預測或買賣建議。")
+                        with st.expander("QARP 財報與股利資料", expanded=True):
+                            for name, metric, digits, suffix in (
+                                ("自由現金流", qarp.cash_flow, 0, ""),
+                                ("自由現金流收益率", qarp.cash_flow_yield, 2, "%"),
+                                ("本益成長比（PEG）", qarp.peg, 2, ""),
+                                ("近 12 個月現金股利殖利率", qarp.dividend_yield, 2, "%"),
+                            ):
+                                value = (f"{metric.value:,.{digits}f}{suffix}" if metric.value is not None
+                                         else "資料不足／不適用")
+                                st.write(f"{name}：{value}")
+                                st.caption(metric.detail())
+                            st.caption("殖利率僅供參考，不是 QARP 篩選門檻；財報資料為目前可取得資料，不適用於歷史時點回測。")
+
                         with st.expander("🖍️ 查看三核心詳細條件與畫線重點", expanded=False):
                             st.markdown(
                                 f"**目前比對分數最高：** {best_strategy}（{best_score} 分）  \n"

@@ -80,3 +80,41 @@ def rank_radar_matches(rows, gvi, momentum, qarp):
     if active:
         ranked["策略評分_num"] = ((ranked["綜合分數"] / active) * 100).round(1)
     return ranked
+
+
+def qarp_scan_summary(rows, universe, *, gvi, momentum, limit=5):
+    """Keep missing records and near misses separate from eligible matches."""
+    code_set = set(universe)
+    if rows.empty:
+        return {"total": len(code_set), "complete": 0, "missing": sorted(code_set),
+                "near": [], "other_gates_missing": [],
+                "exclusions": [{"股票代碼": t, "原因": "掃描未取得可用輸入"} for t in sorted(code_set)]}
+    complete_mask = rows["fcf_raw"].notna() & rows["本益成長比(PEG)"].notna()
+    complete = rows.loc[complete_mask]
+    missing = sorted(code_set - set(complete["股票代碼"]))
+    other_gates_missing = sorted({
+        str(row["股票代碼"]) for _, row in complete.iterrows()
+        if (gvi and pd.isna(row["gvi_raw"])) or (momentum and pd.isna(row["mo_raw"]))
+    })
+    other_eligible = filter_radar_matches(complete, gvi, momentum, False)
+    near = []
+    for _, row in other_eligible.iterrows():
+        fcf = float(row["fcf_raw"])
+        peg = float(row["本益成長比(PEG)"])
+        fcf_gap = max(0.0, RADAR_THRESHOLDS["fcf"] - fcf)
+        peg_gap = max(0.0, peg - RADAR_THRESHOLDS["peg"])
+        if not (fcf_gap or peg_gap):
+            continue
+        normalized_gap = fcf_gap / RADAR_THRESHOLDS["fcf"] + peg_gap / RADAR_THRESHOLDS["peg"]
+        near.append((normalized_gap, str(row["股票代碼"]), {
+            "股票代碼": row["股票代碼"], "股票名稱": row["股票名稱"],
+            "自由現金流收益率": f"{fcf:.2f}%", "距 2.5% 尚差": f"{fcf_gap:.2f} 個百分點",
+            "PEG": f"{peg:.2f}", "超過 1.5": f"{peg_gap:.2f}",
+            "QARP 資料說明": row.get("QARP 資料說明", ""),
+        }))
+    near.sort(key=lambda item: (item[0], item[1]))
+    reasons = {str(row["股票代碼"]): row.get("QARP 資料說明", "")
+               for _, row in rows.loc[~complete_mask].iterrows()}
+    return {"total": len(code_set), "complete": len(complete), "missing": missing,
+            "near": [entry[2] for entry in near[:limit]], "other_gates_missing": other_gates_missing,
+            "exclusions": [{"股票代碼": t, "原因": reasons.get(t) or "掃描未取得可用輸入"} for t in missing]}

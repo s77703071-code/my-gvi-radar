@@ -220,8 +220,21 @@ def _history_record(history):
     }
 
 
+def price_only_display(result, market, benchmark, market_policy, hedge_plan):
+    """UI metadata only, not a restorable history/evidence packet."""
+    return {
+        "input": {
+            "hedge_plan": {"mode": hedge_plan.mode},
+            "market_policy": _decimal_strings(asdict(market_policy)),
+        },
+        "result": _comparison_record(result, market, benchmark, market_policy, versions=VERSIONS),
+    }
+
+
 def capture_hedge_grid(history, result, market, grid, hedge_plan, costs, market_policy, portfolio, names,
                        *, preceding=None):
+    if history.price_only:
+        raise ValueError("僅價格試算不能建立已核對的研究快照。")
     inputs = {
         **_history_record(history), "versions": VERSIONS,
         "grid": _decimal_strings(asdict(grid)), "hedge_plan": _decimal_strings(asdict(hedge_plan)),

@@ -19,10 +19,10 @@ from .hedge_grid_comparison import (
     historical_grid_regimes, historical_grid_stress, unhedged_grid_reference,
 )
 from .hedge_grid_evidence import (
-    HedgeGridEvidence, capture_hedge_grid, extend_hedge_grid_archive, verify_hedge_grid_archive,
+    HedgeGridEvidence, capture_hedge_grid, extend_hedge_grid_archive, price_only_display, verify_hedge_grid_archive,
 )
 from .hedge_grid_history import (
-    EXCHANGE_PRICE_SOURCES, HISTORY_SOURCE, HedgeGridHistory, HedgeGridHistoryUnavailable,
+    EXCHANGE_PRICE_SOURCES, HedgeGridHistory, HedgeGridHistoryUnavailable,
     grid_price_source, read_hedge_grid_history,
 )
 from .hedge_grid_portfolio import GridPortfolioContext, grid_portfolio_context
@@ -52,7 +52,8 @@ class SavedHedgeComparison:
     result: GridComparison
     market: pd.DataFrame
     portfolio: GridPortfolioContext | None
-    evidence: HedgeGridEvidence
+    evidence: HedgeGridEvidence | None
+    display: dict
     source_error: str | None = None
 
 
@@ -136,11 +137,13 @@ def _hedge_form(primary, mode, can_read_ledger, scope):
             shock = daily.number_input("極端單日變動門檻（%）",0.01,99.99,7.0)
             eligible = st.multiselect("允許進一步研究的市場狀態", tuple(REGIMES)[:-1],
                                       default=["range"], format_func=REGIMES.get)
+        price_only = st.checkbox("略過公司事件，僅做價格試算（不計股息、拆股及其他分配）",
+                                 help="只供試算。日線仍須對齊；不會輸出正式研究快照、AI 解讀或交接。")
         submitted = st.form_submit_button("執行樣本外比較")
     hedge_plan = HedgeGridPlan(mode,total,reserve,hedge_cost,triggers,allocations,fixed,lookback,inverse_min)
     market_policy = GridMarketPolicy(short,long,short_move,long_move,high,extreme,shock,frozenset(eligible))
     return (submitted, stock, hedge, start, end, hedge_plan, market_policy, (levels,costs), weights,
-            check_ledger, performance_archive)
+            check_ledger, performance_archive, price_only)
 
 
 def _render_grid_portfolio(context):
@@ -261,7 +264,7 @@ def _render_hedge_grid_chart(scope, history, result, archive):
     strategies = {path.strategy:path for path in result.paths}
     strategy = st.selectbox("成交策略",tuple(strategies),format_func=STRATEGIES.get,key="workbench_hedge_grid_chart_strategy")
     bars = history.histories[symbol].loc[result.sessions]
-    st.caption(f"{history.currency} · 樣本外歷史日線 · {HISTORY_SOURCE}。"
+    st.caption(f"{history.currency} · 樣本外歷史日線 · {history.source}。"
                "標註使用本次模擬成交日與價格，交易成本請查逐筆日誌。")
     render_chart_workspace(_hedge_grid_candles(bars,symbol,strategies[strategy],history.exchange_price_days),scope,
                            f"hedge-grid:{archive['input_digest']}:{symbol}", f"{symbol} 對沖網格研究 K 線")
@@ -344,14 +347,15 @@ def _results(history, result, market, portfolio, archive):
                      "最大回撤（%）":m["max_drawdown"]*100, "夏普":m["sharpe"], "索提諾":m["sortino"], "卡瑪":m["calmar"],
                      "資金使用率（%）":m["capital_utilization"]*100, "已實現損益":float(m["realized_pnl"]),
                      "庫存未實現損益":float(m["inventory_pnl"]), "避險損益":float(m["hedge_pnl"]),
-                     "交易成本":float(m["transaction_costs"]), "現金分配權益":float(m["distribution_income"])})
+                     "交易成本":float(m["transaction_costs"]), "現金分配權益":
+                     "未納入" if history.price_only else float(m["distribution_income"])})
     st.dataframe(rows, hide_index=True, width="stretch")
     st.caption(f"{history.currency} · 校準 {result.calibration_start:%Y-%m-%d} 至 {result.calibration_end:%Y-%m-%d} · "
                f"樣本外 {result.sessions[0]:%Y-%m-%d} 至 {result.sessions[-1]:%Y-%m-%d} · "
                f"{result.traditional_plan.count} 格傳統網格 · {result.dual_levels[2]} 格雙策略。")
     st.caption("淨值曲線首點為樣本外開始前的共同本金。各交易日使用收盤估值並扣除已發生的模擬成交成本。"
-               "現金分配權益按前一日持有量認列。"
-               "年化期間自共同本金所屬收盤日至期末。夏普與索提諾採 0% 基準，樣本未滿半年時不顯示年化比率。")
+               + ("本次未納入公司事件。" if history.price_only else "現金分配權益按前一日持有量認列。")
+               + "年化期間自共同本金所屬收盤日至期末。夏普與索提諾採 0% 基準，樣本未滿半年時不顯示年化比率。")
     latest = market.iloc[-1]
     st.write(f"{history.market_symbol} · {REGIMES[latest.regime]} · {STATUSES[latest.status]}")
     if latest.status != "eligible_for_research":
@@ -370,7 +374,7 @@ def _results(history, result, market, portfolio, archive):
                        "最差單日報酬（%）":_percent(row["worst_return"])}
                       for row in evidence], hide_index=True, width="stretch")
     with st.expander("資料來源與驗證版本"):
-        st.caption(f"{HISTORY_SOURCE} · {history.exchange_reference} · 查核 {history.observed_at}。")
+        st.caption(f"{history.source} · {history.exchange_reference} · 查核 {history.observed_at}。")
         if any(symbol.endswith(".TWO") for symbol in history.histories):
             st.caption("上櫃標的已比對櫃買指數與個股成交報表的交易日。")
         for symbol, days in history.exchange_price_days.items():
@@ -467,7 +471,7 @@ def render_hedge_grid(account, selected_stock, *, read_ledger=None):
     scope = AccountScope.from_session(account)
     mode = st.selectbox("對沖研究模式", HEDGE_GRID_MODES, format_func=MODE_NAMES.get, key="workbench_hedge_grid_mode")
     (submitted, stock, hedge, start, end, hedge_plan, market_policy, grid, weights,
-     check_ledger, performance_archive) = _hedge_form(selected_stock, mode, read_ledger is not None, scope)
+     check_ledger, performance_archive, price_only) = _hedge_form(selected_stock, mode, read_ledger is not None, scope)
     saved = st.session_state.get(STATE_KEY)
     scope_key = (scope, selected_stock, mode)
     if saved is not None and (not isinstance(saved,SavedHedgeComparison) or saved.scope_key != scope_key):
@@ -513,8 +517,9 @@ def render_hedge_grid(account, selected_stock, *, read_ledger=None):
                                else "預留資金超出帳本可用預算。")
                     return
             query = (radar_reference(stock)[0], radar_reference(hedge)[0], start, end,
-                     hedge_plan, market_policy, grid, weights)
-            history = read_hedge_grid_history(stock, hedge, start, end, portfolio_symbols=tuple(allocation))
+                     hedge_plan, market_policy, grid, weights, price_only)
+            history = read_hedge_grid_history(stock, hedge, start, end, portfolio_symbols=tuple(allocation),
+                                              price_only=price_only)
             main = history.histories[history.primary]
             instrument = history.histories[history.hedge]
             portfolio_allocation = (GridPortfolioAllocation(weights[1],allocation,
@@ -524,24 +529,34 @@ def render_hedge_grid(account, selected_stock, *, read_ledger=None):
             result = compare_hedge_grid(main, instrument["Close"], grid_plan, hedge_plan, costs, extra_mode=mode,
                                         market_close=history.market, portfolio_allocation=portfolio_allocation,
                                         hedge_distributions=instrument["Dividends"], hedge_symbol=history.hedge)
-            evidence = capture_hedge_grid(history,result,market,grid_plan,hedge_plan,costs,market_policy,
-                                          portfolio_allocation,STRATEGIES)
+            evidence = None if price_only else capture_hedge_grid(
+                history,result,market,grid_plan,hedge_plan,costs,market_policy,portfolio_allocation,STRATEGIES
+            )
+            display = (price_only_display(result,market,history.market,market_policy,hedge_plan)
+                       if evidence is None else evidence.archive)
         except HedgeGridHistoryUnavailable as error:
             if saved is None or saved.request != query:
                 st.warning(str(error))
+                if not price_only:
+                    st.info("若交易日價格完整，可勾選「略過公司事件，僅做價格試算」後重跑。")
                 return
             saved = replace(saved,portfolio=portfolio,source_error=str(error))
         except ValueError as error:
             st.warning(str(error))
             return
         else:
-            saved = SavedHedgeComparison(scope_key,query,history,result,market,portfolio,evidence)
+            saved = SavedHedgeComparison(scope_key,query,history,result,market,portfolio,evidence,display)
         st.session_state[STATE_KEY] = saved
     if saved:
         evidence = saved.evidence
         if saved.source_error:
             st.warning(f"{saved.source_error} 顯示同條件上次核對成功的歷史研究，請重新執行以更新。")
-        _results(saved.history,saved.result,saved.market,saved.portfolio,evidence.archive)
+        if evidence is None:
+            st.warning("僅價格試算｜未納入股息、拆股及其他公司事件。這不是總報酬；"
+                       "除權息或股數變動可能扭曲報酬、回撤與成交。僅供參考，無法封存、續查或交給 AI。")
+        _results(saved.history,saved.result,saved.market,saved.portfolio,saved.display)
+        if evidence is None:
+            return
         _render_hedge_grid_chart(scope,saved.history,saved.result,evidence.archive)
         if not saved.source_error:
             render_hedge_grid_ai(evidence.archive,st.session_state.setdefault("workbench_hedge_grid_ai_output",{}),
