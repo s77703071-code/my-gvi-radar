@@ -960,7 +960,7 @@ def _render_portfolio_pilot(account, *, open_chart):
     try:
         data = _read_portfolio_pilot(account)
     except (KeyError, ValueError, OverflowError, RuntimeError, requests.RequestException) as error:
-        st.error(failure_message(error, "暫時無法讀取雲端投資組合。請稍後再試，或切回原有投資組合。"))
+        st.error(failure_message(error, "暫時無法讀取雲端投資組合。請稍後再試；不會改讀舊版帳本。"))
         return
 
     try:

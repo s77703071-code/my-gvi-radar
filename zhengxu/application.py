@@ -5,6 +5,7 @@ import logging
 import re
 import streamlit as st
 
+from .account_watchlist import init_account_watchlist
 from .account_view import (
     render_account_gate,
 )
@@ -85,6 +86,7 @@ def run():
     except ValueError:
         st.error("登入狀態無法驗證。請登出後重新登入。")
         st.stop()
+    init_account_watchlist(auth_user)
     navigation = st.sidebar.container()
     with st.sidebar.expander("設定／更新備援 Email"):
         with st.form("recovery_email_request_form"):

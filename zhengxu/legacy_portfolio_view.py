@@ -24,20 +24,18 @@ def render_legacy_portfolio(_render_stock_actions, auth_user, *, open_chart):
     st.subheader("🧭 投資組合理財")
     st.caption("本模組只管理投資組合，不管理個人收入／支出，也不會自動下單。初始配置僅為可修改的示範值，不代表最佳配置或回撤保證。")
     if _is_portfolio_pilot(auth_user):
-        portfolio_enabled = any(feature_enabled(flag) for flag in (
-            "GVI_PORTFOLIO_PILOT_POSITION_ADD", "GVI_PORTFOLIO_PILOT_POSITION_EDIT",
-            "GVI_PORTFOLIO_PILOT_POSITION_DELETE", "GVI_PORTFOLIO_PILOT_SNAPSHOT",
-            "GVI_PORTFOLIO_PILOT_INCOME", "GVI_PORTFOLIO_PILOT_TRADE"))
-        cloud_label = ("雲端投資組合試行" if portfolio_enabled
-                       else "雲端配置試行" if feature_enabled("GVI_PORTFOLIO_PILOT_SETTINGS_WRITE")
-                       else "雲端唯讀試行")
-        source = st.radio(
-            "投資組合來源", ("原有投資組合", cloud_label), horizontal=True,
-            index=int(st.session_state.get("portfolio_workbench_cloud", False)),
-        )
-        if source == cloud_label:
-            _render_portfolio_pilot(auth_user, open_chart=open_chart)
-            return
+        st.caption("工作台與本頁使用同一個雲端帳本。舊版資料未自動合併，也不會寫回舊版。")
+        with st.expander("舊版資料：唯讀匯出與遷移"):
+            st.caption("若舊版有資料，請先匯出。正式遷移前需要核對帳號歸屬，以及雲端現有紀錄是否重複。")
+            if st.button("準備匯出我的舊版資料", key="portfolio_prepare_legacy_migration"):
+                try:
+                    filename, content = _export_portfolio(int(auth_user["id"]))
+                except (sqlite3.Error, ValueError):
+                    st.warning("暫時無法讀取這個帳號的舊版資料，雲端帳本不受影響。")
+                else:
+                    _render_portfolio_export_link(filename, content)
+        _render_portfolio_pilot(auth_user, open_chart=open_chart)
+        return
 
     portfolio_user_id = int(auth_user["id"])
     holdings_view_tab, edit_tab, snapshots_tab, config_tab = st.tabs(("持倉", "新增與調整", "歷史快照", "配置"))
