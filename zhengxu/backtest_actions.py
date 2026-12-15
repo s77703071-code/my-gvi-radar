@@ -26,17 +26,79 @@ class ActionAttribution:
         return float((self.equity/self.equity.cummax()-1).min())
 
 
+def _listed_days(dates):
+    days = sorted(set(dates))
+    return "、".join(day.strftime("%Y-%m-%d") for day in days[:5]) + (
+        f"（共 {len(days)} 日）" if len(days) > 5 else ""
+    )
+
+
+def align_action_dates(frame, expected_dates, *, price_only=False):
+    """Keep exchange-local dates; discard only provably non-trading extra rows.
+
+    Never move a dividend/split to a nearby bar or fabricate a missing trading day.
+    A price-only caller may ignore action-only rows, but not rows with a quote.
+    """
+    if (not isinstance(frame, pd.DataFrame) or frame.empty
+            or not isinstance(frame.index, pd.DatetimeIndex) or not frame.columns.is_unique
+            or not set(OHLCV).issubset(frame.columns)):
+        raise ValueError("缺少可核對的日線索引或開高低收量欄位。")
+    if frame.index.hasnans:
+        raise ValueError("日線含無法辨識的日期。")
+    dates = frame.index.tz_localize(None).normalize()
+    expected = pd.DatetimeIndex(expected_dates).tz_localize(None).normalize()
+    if dates.has_duplicates:
+        raise ValueError(f"來源有重複日線：{_listed_days(dates[dates.duplicated()])}。")
+    if not dates.is_monotonic_increasing:
+        raise ValueError("來源日線的交易日期倒序。")
+    rows = frame.copy().set_axis(dates)
+    action_fields = [name for name in (*ACTION_FIELDS, "Capital Gains") if name in rows]
+    extra = rows.loc[~dates.isin(expected)]
+    price_fields = [*OHLCV[:4], *(["Adj Close"] if "Adj Close" in rows else [])]
+    placeholders = extra[price_fields].isna().all(axis=1) & (extra["Volume"].isna() | extra["Volume"].eq(0))
+    if not price_only:
+        placeholders &= extra[action_fields].eq(0).all(axis=1)
+    rows = rows.drop(index=extra.index[placeholders])
+    missing = expected.difference(rows.index)
+    extra = rows.loc[~rows.index.isin(expected)]
+    details = []
+    if not missing.empty:
+        details.append("缺少交易日：" + _listed_days(missing))
+    if not extra.empty:
+        details.append("非預期交易日：" + _listed_days(extra.index))
+        labels = {"Dividends":"現金分配", "Stock Splits":"拆股／股數變動", "Capital Gains":"資本利得分配"}
+        for field in action_fields:
+            flagged = extra.loc[~extra[field].eq(0), field]
+            if not flagged.empty:
+                values = "、".join(f"{day:%Y-%m-%d} ({value})" for day,value in flagged.head(5).items())
+                details.append(f"{labels[field]}：{values}")
+    if details or not rows.index.equals(expected):
+        raise ValueError("公司事件資料與交易日不一致。" + "；".join(details) + "。")
+    return rows
+
+
+def normalize_price_only_history(frame, expected_dates):
+    """Verified OHLCV dates, deliberately omitting event amounts for research."""
+    rows = align_action_dates(frame, expected_dates, price_only=True)
+    result = rows.loc[:, list(OHLCV)].apply(pd.to_numeric, errors="coerce")
+    prices = result.loc[:, list(OHLCV[:4])]
+    invalid = (
+        ~np.isfinite(result).all(axis=1) | prices.le(0).any(axis=1)
+        | result["Volume"].lt(0)
+        | result["High"].lt(prices[["Open","Close"]].max(axis=1))
+        | result["Low"].gt(prices[["Open","Close"]].min(axis=1))
+    )
+    if invalid.any():
+        raise ValueError(f"僅價格試算仍需要有效日線：{_listed_days(result.index[invalid])}。")
+    return result.assign(Dividends=0.0)
+
+
 def normalize_action_history(frame, expected_dates):
     if (not isinstance(frame,pd.DataFrame) or frame.empty
             or not isinstance(frame.index,pd.DatetimeIndex) or not frame.columns.is_unique
             or not set((*OHLCV,"Adj Close",*ACTION_FIELDS)).issubset(frame.columns)):
         raise ValueError("缺少可分辨價格調整基準或公司事件的日線欄位。")
-    if frame.index.hasnans:
-        raise ValueError("日線含無法辨識的日期。")
-    dates = frame.index.tz_localize(None).normalize()
-    expected = pd.DatetimeIndex(expected_dates).tz_localize(None).normalize()
-    if not dates.is_monotonic_increasing or dates.has_duplicates or not dates.equals(expected):
-        raise ValueError("公司事件資料的交易日與本次日線範圍不一致。")
+    frame = align_action_dates(frame, expected_dates)
     result = frame.loc[:,[*OHLCV,"Adj Close",*ACTION_FIELDS]].apply(pd.to_numeric,errors="coerce")
     if (not np.isfinite(result).all().all() or (result[["Open","High","Low","Close","Adj Close"]]<=0).any().any()
             or (result[["Volume",*ACTION_FIELDS]]<0).any().any()):
@@ -49,14 +111,16 @@ def normalize_action_history(frame, expected_dates):
     dividend_days = result["Dividends"].gt(0) & close.notna()
     expected_ratio = (1-result["Dividends"]/close)[dividend_days]
     adjusted_ratio = (ratios.shift()/ratios)[dividend_days]
-    if (expected_ratio.le(0).any()
-            or not np.allclose(expected_ratio,adjusted_ratio,rtol=0.0001,atol=0.000001)):
-        raise ValueError("股息與還原收盤價的調整比例不符，無法確認加計股息會否重複。")
+    unmatched = expected_ratio.le(0) | ~np.isclose(expected_ratio,adjusted_ratio,rtol=0.0001,atol=0.000001)
+    if unmatched.any():
+        days = unmatched.index[unmatched]
+        raise ValueError(f"股息與還原收盤價的調整比例不符：{_listed_days(days)}。無法確認加計股息會否重複。")
     if "Capital Gains" in frame:
         distributions = pd.to_numeric(frame["Capital Gains"],errors="coerce")
-        if not np.isfinite(distributions).all() or (distributions!=0).any():
-            raise ValueError("本次日線含資本利得分配，需要適用的公司事件規則。")
-    result.index = dates
+        unmatched = ~np.isfinite(distributions) | distributions.ne(0)
+        if unmatched.any():
+            raise ValueError(f"資本利得分配有資料或缺漏：{_listed_days(distributions.index[unmatched])}。"
+                             "需要適用的公司事件規則。")
     return result
 
 

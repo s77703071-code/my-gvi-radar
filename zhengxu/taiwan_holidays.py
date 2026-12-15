@@ -7,6 +7,20 @@ import requests
 
 
 HOLIDAY_URL = "https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule"
+# The annual TWSE schedule does not reliably include unplanned closures.
+# Market-specific, dated exceptions require published evidence; vendor gaps
+# alone never qualify. Taiwan public-agency shutdown closes the TWSE market
+# under the exchange's natural disaster rule (also reflected in TPEx reports).
+VERIFIED_EMERGENCY_CLOSURES = {
+    date(2026, 7, 10): (
+        "https://eoc.gov.taipei/News/Detail/918?MenuId=51",  # Typhoon Bavi, full Taipei shutdown
+        "https://www.twse.com.tw/zh/products/system/trading.html",  # market closure rule
+    ),
+    date(2026, 10, 23): (
+        "https://eoc.gov.taipei/News/Detail/1593",  # Typhoon Champi, Taipei shutdown
+        "https://www.twsa.org.tw/F01/F011.html",  # TWSE trading closure and settlement postponement
+    ),
+}
 HOLIDAY_NAMES = {
     "中華民國開國紀念日", "和平紀念日", "兒童節", "民族掃墓節", "兒童節及民族掃墓節",
     "勞動節", "端午節", "中秋節", "國慶日", "農曆除夕", "農曆除夕前一日",
@@ -62,6 +76,11 @@ def read_twse_calendar(start, through):
             urls.append(response.url)
         except (requests.RequestException, ValueError) as error:
             raise ValueError(f"證交所 {year} 年開休市資料暫時無法核對。") from error
+    for day, evidence in VERIFIED_EMERGENCY_CLOSURES.items():
+        if start <= day <= through:
+            dates.add(day)
+            settlement_only.discard(day)
+            urls.extend(evidence)
     return (sorted(day for day in dates if start <= day <= through),
             sorted(day for day in settlement_only if start <= day <= through), urls)
 

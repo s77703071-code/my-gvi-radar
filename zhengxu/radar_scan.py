@@ -4,11 +4,12 @@ from dataclasses import dataclass
 
 import pandas as pd
 
-from .dividend import _finite_number, _free_cash_flow_from_statements, _peg_from_company_data
+from .dividend import _finite_number
+from .qarp import read_qarp_inputs
 from .market_data import parse_roe, read_market_snapshot
 from .radar_research import RadarEvidence, capture_radar
 from .radar_risk import evaluate_radar_risk
-from .radars import calculate_fcf_yield, calculate_gvi, calculate_momentum
+from .radars import calculate_gvi, calculate_momentum
 from .storage import CACHE_TTL
 
 
@@ -23,9 +24,16 @@ class RadarScan:
 
 def scan_radar_symbol(symbol, timeframe, history, company, chosen, *, now=None):
     """Run the same evaluation with a fresh company snapshot and no local database."""
-    info = getattr(company, "info", None) or {}
+    info = _company_info(company)
     market = read_market_snapshot(symbol, stock=company, info=info)
     return evaluate_radar_scan(symbol,timeframe,history,market,company,chosen,info=info,now=now)
+
+
+def _company_info(company):
+    try:
+        return company.info or {}
+    except Exception:
+        return {}
 
 
 def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, info=None, now=None):
@@ -39,21 +47,24 @@ def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, inf
     closes = pd.to_numeric(bars["Close"], errors="coerce").dropna()
     known_price = _finite_number(closes.iloc[-1] if not closes.empty else row.get("close"))
     price = known_price if known_price is not None and known_price > 0 else None
+    info = _company_info(company) if info is None else info
     book = _finite_number(row.get("book_value"))
+    if book is None:
+        book = _finite_number(info.get("bookValue"))
     roe = parse_roe(row.get("roe"))
+    roe_source = row.get("roe_source") or ""
+    if roe is None:
+        roe = parse_roe(info.get("returnOnEquity"))
+        if roe is not None:
+            roe_source = "Yahoo Finance 公司資料"
     gvi = calculate_gvi(price, book, roe) if price is not None and book and book > 0 and roe is not None else None
     momentum = calculate_momentum(price, closes) if price is not None else None
     previous = calculate_momentum(float(closes.iloc[-2]), closes.iloc[:-1]) if len(closes) > 50 else None
 
-    info = (getattr(company, "info", None) or {}) if info is None else info
-    fcf = _finite_number(info.get("freeCashflow"))
-    fcf_source = "yfinance 公司資料欄位"
-    if fcf is None:
-        fcf, fcf_source = _free_cash_flow_from_statements(company)
-    cap = _finite_number(info.get("marketCap")) or _finite_number(row.get("mcap"))
-    yield_pct = calculate_fcf_yield(fcf, cap)
-    peg, peg_source = _peg_from_company_data(info)
-    roe_source = row.get("roe_source") or ""
+    cutoff = pd.Timestamp(now, unit="s", tz="UTC") if now is not None else None
+    qarp = read_qarp_inputs(company, info, cached_market_cap=row.get("mcap"), now=cutoff)
+    fcf, fcf_source = qarp.cash_flow.value, qarp.cash_flow.detail()
+    yield_pct, peg = qarp.cash_flow_yield.value, qarp.peg.value
     findings = evaluate_radar_risk(
         history, timeframe=timeframe, cache_updated=row.get("updated_at"), cache_ttl=CACHE_TTL,
         roe=roe, roe_source=roe_source, free_cash_flow=fcf, fcf_source=fcf_source,
@@ -68,5 +79,6 @@ def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, inf
         "book_value": row.get("bv_source") if isinstance(row.get("bv_source"), str) else "",
         "roe": roe_source if isinstance(roe_source, str) else "",
         "free_cash_flow": fcf_source,
-        "peg": peg_source,
+        "peg": qarp.peg.detail(),
+        "qarp": qarp.screening_detail(),
     })

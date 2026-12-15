@@ -19,6 +19,7 @@ from .radar_risk import RiskFinding, risk_status
 from .radar_scan import evaluate_radar_scan
 from .radars import (
     filter_radar_matches,
+    qarp_scan_summary,
     rank_radar_matches,
 )
 
@@ -225,10 +226,28 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
         else:
             st.caption("技術指標回測完成後，條件勝率與報酬建議會出現在此處；紀錄保留於目前工作階段。")
 
-    def render_stock_screen_results(result_view, title):
+    def render_stock_screen_results(result_view, title, qarp_summary=None):
         st.markdown(f"#### {title}（依已啟用研究條件排名，最多 20 檔）")
+        if qarp_summary is not None:
+            st.caption(
+                f"QARP 可用資料：{qarp_summary['complete']}／{qarp_summary['total']} 檔；"
+                f"缺 QARP 輸入或未取到資料 {len(qarp_summary['missing'])} 檔。"
+                "門檻：自由現金流收益率 ≥ 2.5%，且 PEG ≤ 1.5。"
+            )
+            if qarp_summary["exclusions"]:
+                with st.expander("核對 QARP 資料缺口與期間"):
+                    st.dataframe(qarp_summary["exclusions"], hide_index=True, use_container_width=True)
+            if qarp_summary["other_gates_missing"]:
+                with st.expander("QARP 齊全，但其他已選因子缺資料"):
+                    st.write("、".join(qarp_summary["other_gates_missing"]))
         if result_view.empty:
-            st.info("本次無符合標的。已完整套用目前勾選的條件，沒有放寬條件或回退顯示未通過的股票。")
+            if qarp_summary is not None and (qarp_summary["missing"] or qarp_summary["other_gates_missing"]):
+                st.info("目前可判讀的資料沒有符合標的；有資料缺口，不代表整個掃描母體皆未達門檻。")
+            else:
+                st.info("本次無符合標的。沒有放寬已選門檻。")
+            if qarp_summary is not None and qarp_summary["near"]:
+                st.caption("接近 QARP 門檻（仍未入選）：只列已達其他勾選條件且 QARP 資料齊全的標的，依兩項相對門檻差距合計排序。")
+                st.dataframe(qarp_summary["near"], hide_index=True, use_container_width=True)
             return
         if explanation_style.startswith("生動童趣"):
             st.caption("分數像這次班上的相對排名，不是考試及格率；換一批股票或勾選條件，名次就可能改變。GVI 假設目前 ROE 五年不變，像假設樹每年都結一樣多果實，並不是未來保證。")
@@ -283,32 +302,48 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
                 signature_save_to_db(t)
 
         conn = sqlite3.connect(DB_FILE)
-        df_db = pd.read_sql_query("SELECT * FROM market_data", conn)
-        conn.close()
+        try:
+            df_db = pd.read_sql_query("SELECT * FROM market_data", conn)
+        except Exception:
+            df_db = pd.DataFrame()
+        finally:
+            conn.close()
 
-        if df_db.empty:
-            st.info("目前沒有可供篩選的快取資料。")
-            return
-
-        df_filtered = df_db[df_db['ticker'].isin(filter_list)].copy()
+        cached = ({str(row["ticker"]): row for _, row in df_db.iterrows()}
+                  if not df_db.empty else {})
+        symbols = list(dict.fromkeys(filter_list))
         raw_portfolio = []
 
-        for idx, row in df_filtered.iterrows():
-            t = row['ticker']
+        for t in symbols:
+            row = cached.get(t)
+            if row is None:
+                if not strat_qarp:
+                    continue
+                row = {}
             try:
                 ch_name = STOCK_NAME_MAP.get(t, t)
-                if cfg.get("calendar_months"):
-                    df_hist = download_chart_history(t, cfg)
-                    if df_hist is None:
-                        df_hist = pd.DataFrame(columns=["Close", "Low", "Volume"], index=pd.DatetimeIndex([]))
-                else:
-                    df_hist = yf.download(t, period=cfg["p"], interval=cfg["i"], progress=False)
+                try:
+                    if cfg.get("calendar_months"):
+                        df_hist = download_chart_history(t, cfg)
+                        if df_hist is None:
+                            df_hist = pd.DataFrame(columns=["Close", "Low", "Volume"], index=pd.DatetimeIndex([]))
+                    else:
+                        df_hist = yf.download(t, period=cfg["p"], interval=cfg["i"], progress=False)
+                except Exception:
+                    if not strat_qarp:
+                        raise
+                    df_hist = pd.DataFrame(columns=["Close", "Low", "Volume"], index=pd.DatetimeIndex([]))
                 observation = evaluate_radar_scan(
                     t, selected_tf, df_hist, row, yf.Ticker(t), (strat_gvi,strat_momentum,strat_qarp),
                 )
                 gvi_live,momentum_value,fcf_yield,peg_val = observation.evidence.values
                 risk_findings = observation.evidence.findings
-                df_hist, chip_status_text, _ = calculate_chip_and_backtest(t, observation.history, selected_tf)
+                try:
+                    _, chip_status_text, _ = calculate_chip_and_backtest(t, observation.history, selected_tf)
+                except Exception:
+                    if not strat_qarp:
+                        raise
+                    chip_status_text = "資料不足"
                 if scope is not None:
                     captures[t] = observation.evidence
 
@@ -322,6 +357,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
                     '動能分數': momentum_value,
                     '自由現金流收益': fcf_yield,
                     '本益成長比(PEG)': peg_val,
+                    'QARP 資料說明': observation.sources['qarp'],
                     '⚡ 價量動能估算': chip_status_text,
                     '風險狀態': risk_status(risk_findings),
                     '風險原因': "；".join(finding.reason for finding in risk_findings),
@@ -333,15 +369,16 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             except Exception as e_item:
                 st.sidebar.caption(f"標的跳過 [{t}]: {e_item}")
 
+        df_res = pd.DataFrame(raw_portfolio)
+        qarp_summary = (qarp_scan_summary(df_res, symbols, gvi=strat_gvi, momentum=strat_momentum)
+                        if strat_qarp else None)
         if raw_portfolio:
-            df_res = pd.DataFrame(raw_portfolio)
-
             df_res = filter_radar_matches(df_res, strat_gvi, strat_momentum, strat_qarp)
 
             if df_res.empty:
                 empty_view = pd.DataFrame(columns=['排名', '股票代碼', '股票名稱', '目前股價', '策略評分'])
-                st.session_state["stock_screen_result"] = {"view": empty_view, "title": title}
-                render_stock_screen_results(empty_view, title)
+                st.session_state["stock_screen_result"] = {"view": empty_view, "title": title, "qarp": qarp_summary}
+                render_stock_screen_results(empty_view, title, qarp_summary)
                 return
 
             df_res = rank_radar_matches(df_res, strat_gvi, strat_momentum, strat_qarp)
@@ -359,7 +396,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
                 cols[3:4] = ["期末或快取價格", "價格依據"]
             if strat_gvi: cols.append('GVI價值指標')
             if strat_momentum: cols.append('動能(創高距離)')
-            if strat_qarp: cols.extend(['自由現金流收益率', '本益成長比(PEG)'])
+            if strat_qarp: cols.extend(['自由現金流收益率', '本益成長比(PEG)', 'QARP 資料說明'])
             if not strat_gvi and not strat_momentum and not strat_qarp:
                 cols.extend(['GVI價值指標', '動能(創高距離)', '自由現金流收益率', '本益成長比(PEG)'])
             cols.extend(('⚡ 價量動能估算', '風險狀態', '風險原因', '查核來源'))
@@ -368,10 +405,14 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             st.session_state["stock_screen_result"] = {
                 "view": df_final_view.copy(),
                 "title": title,
+                "qarp": qarp_summary,
             }
-            render_stock_screen_results(df_final_view, title)
+            render_stock_screen_results(df_final_view, title, qarp_summary)
+        elif qarp_summary is not None:
+            st.session_state["stock_screen_result"] = {"view": df_res, "title": title, "qarp": qarp_summary}
+            render_stock_screen_results(df_res, title, qarp_summary)
         else:
-            st.info("沒有取得可計算的股票資料，本次無符合標的。")
+            st.info("沒有取得可計算的股票資料，無法判定是否有符合標的。")
 
     scan_triggered_this_run = False
     with scan_tab:
@@ -391,5 +432,5 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
         if not scan_triggered_this_run:
             saved_screen_result = st.session_state.get("stock_screen_result")
             if isinstance(saved_screen_result, dict) and isinstance(saved_screen_result.get("view"), pd.DataFrame):
-                render_stock_screen_results(saved_screen_result["view"], saved_screen_result.get("title", "選股策略篩選結果"))
+                render_stock_screen_results(saved_screen_result["view"], saved_screen_result.get("title", "選股策略篩選結果"), saved_screen_result.get("qarp"))
         _render_scan_evidence(scope)
