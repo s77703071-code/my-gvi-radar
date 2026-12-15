@@ -23,6 +23,7 @@ from .module_registry import DUAL_GRID_MODULE, EDUCATION, FIXED_GRID_PLAN_KEY, G
 from .notifications_view import render_notifications
 from .market_data import (
     INDEX_HISTORY_PERIOD,
+    STOCK_NAME_MAP,
     WORKBENCH_INDEXES,
     _market_index_history,
     _render_market_overview,
@@ -114,20 +115,37 @@ DEFAULT_RESEARCH_SYMBOL = "3293.TWO"
 STOCK_SEARCH_PATTERN = re.compile(r"\^?[A-Z0-9][A-Z0-9.=^\-]{0,23}")
 
 
-def _jump_to_stock_diagnosis(ticker):
-    symbol = str(ticker).strip().upper()
+def _stock_search_lookup(ticker):
+    """Resolve known bare Taiwan codes without guessing markets from quote failures."""
+    symbol = str(ticker or "").strip().upper()
+    if not STOCK_SEARCH_PATTERN.fullmatch(symbol):
+        return None, "請輸入有效的股票代碼，例如 2330.TW 或 NVDA；目前標的未更改。"
+    if re.fullmatch(r"[0-9]{4}", symbol):
+        taiwan_symbols = [symbol + suffix for suffix in (".TW", ".TWO") if symbol + suffix in STOCK_NAME_MAP]
+        if len(taiwan_symbols) != 1:
+            return None, (
+                f"無法從內建清單唯一確認 {symbol} 的市場。"
+                f"請加上 .TW（上市）或 .TWO（上櫃）；目前標的未更改。"
+            )
+        symbol = taiwan_symbols[0]
+    return symbol, None
+
+
+def _jump_to_stock_diagnosis(ticker, *, error_key="stock_search_error"):
+    symbol, error = _stock_search_lookup(ticker)
+    if error:
+        st.session_state[error_key] = error
+        return
     _open_workbench_module("📊 彩色 K 線圖與成交量")
     st.session_state["selected_stock_input"] = symbol
     st.session_state["stock_search_query"] = symbol
     st.session_state.pop("stock_search_error", None)
+    st.session_state.pop("workbench_search_error", None)
 
 
 def _submit_sidebar_stock_search():
-    ticker = st.session_state.get("stock_search_query", "").strip().upper()
-    if STOCK_SEARCH_PATTERN.fullmatch(ticker):
-        _jump_to_stock_diagnosis(ticker)
-    else:
-        st.session_state["stock_search_error"] = True
+    _jump_to_stock_diagnosis(st.session_state.get("stock_search_query"))
+
 
 
 def _render_sidebar_stock_search():
@@ -136,12 +154,12 @@ def _render_sidebar_stock_search():
         st.session_state["stock_search_query"] = active
     st.sidebar.markdown("---")
     st.sidebar.markdown("### 🔍 全球個股即時診斷")
-    st.sidebar.caption("上市請加 `.TW`，上櫃請加 `.TWO`（例如：3293.TWO）。按 Enter 或按鈕開啟 K 線。")
+    st.sidebar.caption("內建清單的台股可輸入四位代碼（如 2603、3293）；其他台股請加 `.TW`（上市）或 `.TWO`（上櫃）。按 Enter 或按鈕開啟 K 線。")
     with st.sidebar.form("stock_search", border=False, enter_to_submit=True):
         st.text_input("輸入台美股代碼：", key="stock_search_query")
         st.form_submit_button("開啟個股 K 線", on_click=_submit_sidebar_stock_search, width="stretch")
-    if st.session_state.get("stock_search_error"):
-        st.sidebar.warning("請輸入有效的股票代碼，例如 2330.TW 或 NVDA；目前標的未更改。")
+    if error := st.session_state.get("stock_search_error"):
+        st.sidebar.warning(error)
     return active
 
 
@@ -167,12 +185,7 @@ def _render_workbench_watchlist():
 
 
 def _submit_workbench_search():
-    ticker = st.session_state.get("workbench_search_input", "").strip().upper()
-    if STOCK_SEARCH_PATTERN.fullmatch(ticker):
-        _jump_to_stock_diagnosis(ticker)
-        st.session_state.pop("workbench_search_error", None)
-    else:
-        st.session_state["workbench_search_error"] = True
+    _jump_to_stock_diagnosis(st.session_state.get("workbench_search_input"), error_key="workbench_search_error")
 
 
 def _render_workbench_header(histories=None):
@@ -186,8 +199,8 @@ def _render_workbench_header(histories=None):
                                   key="workbench_search_input", label_visibility="collapsed")
                 with action:
                     st.form_submit_button("搜尋", on_click=_submit_workbench_search, width="stretch")
-            if st.session_state.get("workbench_search_error"):
-                st.warning("請輸入股票代碼，例如 2330.TW 或 NVDA。")
+            if error := st.session_state.get("workbench_search_error"):
+                st.warning(error)
         with quotes.container(key="workbench_market_cards"):
             _render_market_overview(compact=True, histories=histories)
 

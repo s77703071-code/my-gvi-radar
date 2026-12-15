@@ -1,10 +1,12 @@
 """Offline regressions for chart transitions, Enter and the issuer-verified name."""
 
 import unittest
+from unittest.mock import patch
 
 import pandas as pd
 from streamlit.testing.v1 import AppTest
 
+from zhengxu import chart_quotes, workbench
 from zhengxu.hedge_grid_equity_chart import equity_chart_figure
 
 
@@ -49,6 +51,54 @@ class MobileRouteAndChartTests(unittest.TestCase):
         app.button(key="go_home").click().run()
         self.assertEqual([header.value for header in app.subheader], ["投資工作台"])
         self.assertFalse(app.exception)
+
+    def test_bare_listed_and_otc_symbols_dispatch_through_canonical_quote_cache(self):
+        script = _UI.replace(
+            'st.subheader(f"{STOCK_NAME_MAP.get(ticker, ticker)}（{ticker}）")',
+            'st.subheader(f"{STOCK_NAME_MAP.get(ticker, ticker)}（{ticker}）")\n'
+            '    from zhengxu.chart_quotes import load_chart_market_quote\n'
+            '    _, quote = load_chart_market_quote(ticker, {"p": "1mo", "i": "1d"})\n'
+            '    st.text(quote.status.value)',
+        )
+        values = {"2603.TW": 100, "3293.TWO": 500, "NVDA": 150, "0700.HK": 400}
+        def get_chart(symbol, _config):
+            value = values.get(symbol)
+            return None if value is None else pd.DataFrame({"Close": [value]}, index=pd.date_range("2026-12-15", periods=1))
+        with patch.object(chart_quotes, "_current_chart_frame", side_effect=get_chart) as fetch:
+            app = AppTest.from_string(script).run()
+            def submit(value):
+                app.text_input(key="stock_search_query").set_value(value)
+                next(button for button in app.button if button.label == "開啟個股 K 線").click().run()
+                self.assertFalse(app.exception)
+
+            for query, resolved, title in ((" 2603 ", "2603.TW", "長榮（2603.TW）"),
+                                           ("3293", "3293.TWO", "鈊象（3293.TWO）"),
+                                           ("nvda", "NVDA", "輝達（NVDA）"),
+                                           ("0700.hk", "0700.HK", "0700.HK（0700.HK）")):
+                submit(query)
+                self.assertEqual(app.session_state["selected_stock_input"], resolved)
+                self.assertEqual(app.session_state["stock_search_query"], resolved)
+                self.assertEqual([header.value for header in app.subheader], [title])
+                self.assertEqual(fetch.call_args.args[0], resolved)
+                self.assertEqual(app.text[0].value, "available")
+
+            submit("9999")
+            self.assertIn("無法從內建清單唯一確認 9999 的市場", app.warning[0].value)
+            self.assertEqual(app.session_state["selected_stock_input"], "0700.HK")
+            submit("9999.TWO")
+            self.assertEqual(fetch.call_args.args[0], "9999.TWO")
+            self.assertEqual(app.text[0].value, "unavailable")
+            self.assertEqual({key[0] for key in app.session_state["public_chart_quote_cache"]}, set(values))
+            values.pop("2603.TW")
+            submit("2603")
+            self.assertEqual(app.text[0].value, "last_valid")
+
+    def test_ambiguous_catalog_matches_do_not_guess(self):
+        with patch.dict(workbench.STOCK_NAME_MAP, {"9999.TW": "樣本一", "9999.TWO": "樣本二"}):
+            symbol, error = workbench._stock_search_lookup("9999")
+            self.assertIsNone(symbol)
+            self.assertIn("無法從內建清單唯一確認", error)
+            self.assertEqual(workbench._stock_search_lookup("9999.TWO"), ("9999.TWO", None))
 
     def test_equity_range_and_chart_identity_follow_only_current_run(self):
         dates = pd.date_range("2026-06-03", periods=3)
