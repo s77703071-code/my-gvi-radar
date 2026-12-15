@@ -6,6 +6,7 @@ import sqlite3
 import streamlit as st
 import yfinance as yf
 
+from .account_watchlist import render_watchlist_save
 from .chart_quotes import download_chart_history
 from .edgar_financial_view import render_edgar_financials
 from .taiwan_financial_view import render_taiwan_financials
@@ -177,6 +178,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             str(st.session_state.get(f"trader_watch_ticker_{index + 1}", watch_defaults[index])).strip().upper()
             for index in range(12)
         ]
+        render_watchlist_save(account, st.session_state["trader_watchlist_values"])
         if duplicate_watch_codes:
             st.caption("重複代碼已自動略過：" + "、".join(dict.fromkeys(duplicate_watch_codes)))
         st.caption(f"目前輸入 {len(custom_scan_list)} 檔；掃描結果會列出排名、股票代碼／名稱、股價、策略評分及已啟用指標明細。")

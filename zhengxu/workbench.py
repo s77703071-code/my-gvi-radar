@@ -14,6 +14,7 @@ import requests
 import sqlite3
 import streamlit as st
 
+from .account_watchlist import watchlist_description
 from .asset_state import build_asset_state
 from .chart_view import daily_candlestick, render_chart_workspace
 from .foundation import ACTIVITY_KEY, AccountScope, ServiceReadError, failure_message, module_events, feature_enabled
@@ -96,17 +97,14 @@ def _clear_finmind_session_token(token_key, acknowledgement_key):
 def _close_workbench_on_module_change():
     st.session_state.pop("workbench_open", None)
     st.session_state.pop("workbench_watch_symbol", None)
-    st.session_state.pop("portfolio_workbench_cloud", None)
 
 
-def _open_workbench_module(module, cloud=False):
+def _open_workbench_module(module):
     _close_workbench_on_module_change()
     if module in GRID_PAGES and feature_enabled("GVI_GRID_WORKSPACE"):
         st.session_state[GRID_PAGE_KEY] = module
         module = GRID_WORKSPACE
     st.session_state["sidebar_strategy_selector"] = module
-    if cloud:
-        st.session_state["portfolio_workbench_cloud"] = True
 
 
 def _jump_to_stock_diagnosis(ticker):
@@ -122,7 +120,7 @@ def _open_workbench_watch_symbol():
 
 def _render_workbench_watchlist():
     st.subheader("自選股")
-    st.caption("與三雷達的觀察代碼共用清單，登出後會回到預設清單。")
+    st.caption(watchlist_description())
     symbols = get_trader_watchlist_symbols()
     if symbols:
         st.selectbox(
@@ -285,7 +283,7 @@ def _render_workbench_shortcuts(cloud, account):
                   args=(DUAL_GRID_MODULE,), width="stretch")
     st.button("開啟雲端投資組合" if cloud else "開啟投資組合",
               key="workbench_portfolio", on_click=_open_workbench_module,
-              args=("🧭 投資組合理財", cloud), width="stretch")
+              args=("🧭 投資組合理財",), width="stretch")
     if feature_enabled("GVI_EDUCATION"):
         try:
             progress = request_simulation_rpc(account, "gvi_education_summary", {})
