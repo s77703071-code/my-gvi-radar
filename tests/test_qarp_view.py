@@ -34,6 +34,9 @@ class QarpViewTest(TestCase):
     def test_scan_with_cache_outage_shows_near_miss_and_missing_reasons_on_rerun(self):
         app = AppTest.from_string(SCANNER).run()
         self.assertFalse(app.exception)
+        psychology = next(item.value for item in app.info if "三核心的市場心理讀法" in item.value)
+        self.assertIn("現金流與估值（QARP）：", psychology)
+        self.assertNotIn("**", psychology)
         app.checkbox(key="strat_gvi_check").uncheck()
         app.checkbox(key="strat_qarp_check").check()
         button = next(w for w in app.button if "掃描台股核心名單" in w.label)
@@ -70,3 +73,21 @@ class QarpViewTest(TestCase):
         self.assertFalse(app.exception)
         self.assertTrue(any("掃描母體（去重） 2 檔" in w.value for w in app.caption))
         self.assertFalse(any("不顯示舊結果或舊證據" in w.value for w in app.info))
+
+    def test_budget_skips_untouched_ticker_and_clearly_labels_partial_result(self):
+        paced = SCANNER.replace(
+            '    view.render_radar',
+            '    timestamps = iter((0.0, 1.0, 46.0))\n'
+            '    stack.enter_context(patch.object(view, "monotonic", lambda:next(timestamps)))\n'
+            '    view.render_radar',
+        )
+        app = AppTest.from_string(paced).run()
+        app.checkbox(key="strat_gvi_check").uncheck()
+        app.checkbox(key="strat_qarp_check").check()
+        next(w for w in app.button if "掃描台股核心名單" in w.label).click().run()
+        for run in (app, app.run()):
+            self.assertFalse(run.exception)
+            self.assertTrue(any("只完成部分掃描：1 檔" in w.value for w in run.warning))
+            audit = next(w.value for w in run.dataframe if "來源警示" in w.value.columns)
+            self.assertEqual(audit.loc[audit["代碼"] == "2207.TW", "狀態"].iloc[0], "未完成掃描")
+            self.assertIn("尚未讀取", audit.loc[audit["代碼"] == "2207.TW", "原因"].iloc[0])

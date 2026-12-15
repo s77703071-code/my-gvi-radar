@@ -27,6 +27,7 @@ from .storage import (
     CACHE_TTL,
     DB_FILE,
 )
+from .institutional_source_status import InstitutionalFailure, InstitutionalIssue, InstitutionalSource, source_read_issue
 from .taiwan_index import TAIEX_SOURCE, read_taiex_history
 
 
@@ -325,7 +326,7 @@ def fetch_institutional_market_data():
                 twse_payload, twse_date = payload, query_date
                 break
         except Exception as exc:
-            errors.append(f'TWSE: {exc}')
+            errors.append(source_read_issue(InstitutionalSource.TWSE_TRADES, exc))
     if twse_payload:
         fields = twse_payload.get('fields', [])
         for row in twse_payload.get('data', []):
@@ -356,7 +357,7 @@ def fetch_institutional_market_data():
             else:
                 result[code]['自營商買賣超股數'] = None
     else:
-        errors.append('TWSE 最近 8 日沒有可用的 T86 資料。')
+        errors.append(InstitutionalIssue(InstitutionalSource.TWSE_TRADES, InstitutionalFailure.MISSING))
 
     try:
         response = requests.get('https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading',
@@ -381,7 +382,7 @@ def fetch_institutional_market_data():
                 '投信買進股數': tb, '投信賣出股數': ts, '投信買賣超股數': tb-ts if None not in (tb, ts) else None,
                 '自營商買進股數': db, '自營商賣出股數': ds, '自營商買賣超股數': db-ds if None not in (db, ds) else None}
     except Exception as exc:
-        errors.append(f'TPEx: {exc}')
+        errors.append(source_read_issue(InstitutionalSource.TPEX_TRADES, exc))
 
     shares_by_code = {}
     names_by_code = {}
@@ -404,7 +405,8 @@ def fetch_institutional_market_data():
                 if code and company_name:
                     names_by_code[code] = company_name
         except Exception as exc:
-            errors.append(f'股數資料: {exc}')
+            source = InstitutionalSource.TWSE_SHARES if market == '上市' else InstitutionalSource.TPEX_SHARES
+            errors.append(source_read_issue(source, exc))
     for code, trade in result.items():
         if not trade.get('股票名稱'):
             trade['股票名稱'] = names_by_code.get(code, code)
@@ -1618,6 +1620,7 @@ def signature_save_to_db(t, *, report_source_issue=None):
                    row["roe_source"], row["bv_source"], row["updated_at"]))
         conn.commit()
         conn.close()
+        return row
     except Exception as error:
         kind = "逾時" if isinstance(error, (requests.exceptions.Timeout, TimeoutError)) else "讀取或更新失敗"
         if report_source_issue is not None:

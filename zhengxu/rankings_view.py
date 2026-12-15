@@ -4,6 +4,7 @@ import pandas as pd
 import streamlit as st
 
 from .foundation import AccountScope
+from .institutional_source_status import institutional_source_notice
 from .result_layout import (
     COMPACT_RESULTS, FULL_RESULTS, choose_compact_result, choose_table_result,
     display_iso_date, with_display_dates,
@@ -39,7 +40,7 @@ def render_rankings(_render_stock_actions, account):
         f"法人及股本來源：TWSE、TPEx。★ 表示股數佔股本絕對值達 {LARGE_DAILY_TURNOVER_PERCENT:g}%，"
         "屬於需查證的大幅度單日流量，並非持股變化。可另查同日價格與成交量。"
     )
-    st.info("🧠 **市場心理重點：**榜單名次容易讓人把「排前面」誤認成「比較會漲」。單日交易規模不代表持倉變化或未來方向；先看資料日期，再觀察是否連續出現，以及價格有沒有同步反應。")
+    st.info("🧠 市場心理重點：榜單名次容易讓人把「排前面」誤認成「比較會漲」。單日交易規模不代表持倉變化或未來方向；先看資料日期，再觀察是否連續出現，以及價格有沒有同步反應。")
     st.caption("載入與篩選只讀取資料，不會寫入追蹤紀錄。按「記錄觀察」才會保存本站共用的公開市場快照，不包含個人持倉或帳號資料。")
     if st.button("📊 載入全市場法人 Top 10", key='load_inst_top10'):
         with st.spinner("讀取上市、上櫃法人資料及官方已發行股數…"):
@@ -56,6 +57,8 @@ def render_rankings(_render_stock_actions, account):
     if "ranking" in state:
         ranking_data = state["ranking"]
         market_errors = state["errors"]
+        if notice := institutional_source_notice(market_errors):
+            st.caption(notice)
         if ranking_data.empty:
             st.info("目前無法取得可排序的法人資料與已發行股數。")
         else:
@@ -63,7 +66,7 @@ def render_rankings(_render_stock_actions, account):
             if not ready_day:
                 st.warning("仍可查閱榜單；上市／上櫃資料不完整或不同日，不能記錄為一份全市場快照。")
             else:
-                if st.button(f"記錄觀察（{ready_day}）", key="record_inst_top10",
+                if st.button(f"記錄觀察（{display_iso_date(ready_day)}）", key="record_inst_top10",
                              disabled=state.get("recorded") == ready_day):
                     saved_day, saved_count = save_institutional_top10_snapshot(ranking_data)
                     if saved_day == ready_day and saved_count > 0:
@@ -71,7 +74,7 @@ def render_rankings(_render_stock_actions, account):
                     else:
                         st.warning("未能確認觀察紀錄已保存，可再次選擇「記錄觀察」。")
                 if state.get("recorded") == ready_day:
-                    st.success(f"{ready_day} 已有觀察紀錄；同一天不會重複記錄。")
+                    st.success(f"{display_iso_date(ready_day)} 已有觀察紀錄；同一天不會重複記錄。")
             top10_snapshot_date = load_latest_institutional_top10_snapshot_date()
             layout = st.radio("法人榜單顯示", (COMPACT_RESULTS, FULL_RESULTS),
                               key="inst_top10_layout", horizontal=True)
@@ -148,5 +151,3 @@ def render_rankings(_render_stock_actions, account):
                                 )
                             else:
                                 st.dataframe(streak_display, width="stretch", hide_index=True)
-        if market_errors:
-            st.caption("部分官方來源未能連線：" + "；".join(market_errors[:2]))
