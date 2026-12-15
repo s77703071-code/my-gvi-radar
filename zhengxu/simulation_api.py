@@ -11,6 +11,16 @@ from .accounts import _dual_grid_public_api_key, _supabase_auth_config
 from .foundation import AccountScope, ServiceReadError
 
 
+# Only these account RPCs use the existing private-data API schema.
+# Other simulation / research RPCs keep their original profile.
+_ACCOUNT_RESEARCH_RPC = frozenset({
+    "gvi_read_account_watchlist",
+    "gvi_save_account_watchlist",
+    "gvi_read_account_research_note",
+    "gvi_save_account_research_note",
+})
+
+
 class PaperTradeRejection(ValueError):
     pass
 
@@ -24,10 +34,14 @@ def request_simulation_rpc(account, procedure, payload):
     project = re.fullmatch(r"https://([a-z0-9]+)\.supabase\.co", url)
     if project is None or not _dual_grid_public_api_key(key, project.group(1)):
         raise ServiceReadError(403)
+    headers = {"apikey": key, "Authorization": f"Bearer {token}"}
+    if procedure in _ACCOUNT_RESEARCH_RPC:
+        # All calls here are POST, including read RPCs.
+        headers["Content-Profile"] = "gvi_portfolio_api"
     try:
         response = requests.post(
             f"{url}/rest/v1/rpc/{procedure}", json=payload, timeout=(5, 12), allow_redirects=False,
-            headers={"apikey": key, "Authorization": f"Bearer {token}"},
+            headers=headers,
         )
     except requests.RequestException as error:
         raise ServiceReadError() from error

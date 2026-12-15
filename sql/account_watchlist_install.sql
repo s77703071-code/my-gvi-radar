@@ -59,5 +59,18 @@ end
 $$;
 revoke all on function public.gvi_read_account_watchlist(),
     public.gvi_save_account_watchlist(text[], bigint) from public, anon, authenticated, service_role;
+-- Use the pre-existing Data API schema; do not expose public or grant schema privileges.
+-- Installation deliberately fails atomically if that prerequisite is missing.
+create or replace function gvi_portfolio_api.gvi_read_account_watchlist()
+returns jsonb language sql stable security invoker set search_path = '' as $$
+    select public.gvi_read_account_watchlist()
+$$;
+create or replace function gvi_portfolio_api.gvi_save_account_watchlist(p_codes text[], p_revision bigint)
+returns jsonb language sql security invoker set search_path = '' as $$
+    select public.gvi_save_account_watchlist(p_codes, p_revision)
+$$;
+revoke all on function gvi_portfolio_api.gvi_read_account_watchlist(),
+    gvi_portfolio_api.gvi_save_account_watchlist(text[], bigint)
+    from public, anon, authenticated, service_role;
 notify pgrst, 'reload schema';
 commit;

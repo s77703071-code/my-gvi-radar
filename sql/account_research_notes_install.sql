@@ -54,5 +54,18 @@ end
 $$;
 revoke all on function public.gvi_read_account_research_note(text,text),
 public.gvi_save_account_research_note(text,text,text,numeric,numeric,numeric) from public, anon, authenticated, service_role;
+-- Use the pre-existing Data API schema; do not expose public or grant schema privileges.
+-- Installation deliberately fails atomically if that prerequisite is missing.
+create or replace function gvi_portfolio_api.gvi_read_account_research_note(p_kind text, p_item text)
+returns jsonb language sql stable security invoker set search_path = '' as $$
+    select public.gvi_read_account_research_note(p_kind, p_item)
+$$;
+create or replace function gvi_portfolio_api.gvi_save_account_research_note(p_kind text, p_item text, p_note text, p_target numeric, p_grid_low numeric, p_grid_high numeric)
+returns jsonb language sql security invoker set search_path = '' as $$
+    select public.gvi_save_account_research_note(p_kind, p_item, p_note, p_target, p_grid_low, p_grid_high)
+$$;
+revoke all on function gvi_portfolio_api.gvi_read_account_research_note(text, text),
+    gvi_portfolio_api.gvi_save_account_research_note(text, text, text, numeric, numeric, numeric)
+    from public, anon, authenticated, service_role;
 notify pgrst, 'reload schema';
 commit;

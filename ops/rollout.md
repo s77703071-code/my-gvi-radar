@@ -139,6 +139,18 @@ SEC 近期清單缺少 XBRL 原申報編號時，工作會依申報日找對應�
 
 臺灣歷史估值以 `GVI_TAIWAN_VALUATION_HISTORY` 控制。驗收須涵蓋上市與上櫃、早期與近期格式、休市空結果、缺本益比而殖利率為零、日期錯配、再次查詢失敗的來源標記，以及兩個帳號的研究日誌隔離。停用後可用既有日誌讀回存過的摘要，無須新增資料庫物件。
 
+### 自選股／研究備註 Data API 路由
+
+這四個 POST RPC 明確選用既有的 `gvi_portfolio_api`。部署前確認該 schema 已存在、在 Data API 的對外清單內，且已登入角色原本就有 schema 的使用權；不新增 `public` 的對外曝光、不修改現有 schema 的整體權限。先保存並核對測試帳號的既有資料，再各自重新執行最新版 install → enable（已裝舊版也需補跑 install；不刪資料）。已啟用的環境請在同一交易內合併 install 與 enable，以免中途停用。兩個批次互不依賴，先在隔離環境驗證。install 與 pause 會撤回本批功能權限；開關與現有資料表、RLS 不變。回退可先關該前端開關，再執行本批 pause；不要刪除資料表，也不要為了繞過 404 開放整個 `public`。
+
+例如要在已啟用的隔離環境補裝自選股路由，可用此命令產出單一交易供審閱（不執行資料庫寫入）；研究備註則將兩處的 `account_watchlist` 改為 `account_research_notes`：
+
+```sh
+python -c 'from release_sql import build_bundle; print(build_bundle(("account_watchlist_install.sql", "account_watchlist_enable.sql")))'
+```
+
+隔離驗收：用兩個非管理員帳號從網頁儲存後重新登入；A 可讀自己的資料，B 看不到 A 的自選股或備註，兩人可在相同代碼保存不同備註；未登入時沒有 RPC 執行權限。停用任一批次時，另一批次仍可用；資料列保留可供重新啟用。另以一個既有模擬／研究 RPC 確認路由未變。
+
 ### 雲端自選股
 `account-watchlist` 是獨立批次，安裝後不授權。先在隔離環境啟用資料 API，再用 `GVI_ACCOUNT_WATCHLIST=1` 開啟介面。以兩個測試帳號核對分開儲存、登出重新登入、全部清空後仍保持空清單、另一頁搶先儲存時不得覆寫、未登入拒絕、停用後資料保留。部署後若需回退，先關前端開關再暫停批次。這個功能不變更真實投資帳本。
 
