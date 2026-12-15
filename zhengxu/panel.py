@@ -61,6 +61,11 @@ from .workbench import (
 )
 
 
+def _clear_user_ai_keys(state):
+    for key in ("gemini_api_key_input", "openai_api_key_input"):
+        state.pop(key, None)
+
+
 def render_analysis(auth_user, selected_stock, selected_module, explanation_style, *, show_title=True):
     def _queue_observer_ticker(ticker, notice_key):
         ticker = str(ticker).strip().upper()
@@ -156,11 +161,18 @@ def render_analysis(auth_user, selected_stock, selected_module, explanation_styl
         _render_market_psychology_guide(st, selected_module, explanation_style)
 
     st.sidebar.markdown("### 🧠 系統 API 金鑰設定")
+    st.sidebar.caption(
+        "自行輸入的金鑰只保留在目前 Streamlit 工作階段，不寫入正序的帳本或帳號資料庫。"
+        "執行分析時傳給所選供應商驗證；可按下方按鈕清除，登出也會清除。"
+        "此按鈕不移除管理員配置的伺服器金鑰，也不刪除已產生或保存的分析。"
+    )
+    st.sidebar.button("清除本次輸入的 API 金鑰", key="clear_user_ai_keys",
+                      on_click=_clear_user_ai_keys, args=(st.session_state,))
     api_key_input = ""
     try:
         if "GEMINI_API_KEY" in st.secrets and st.secrets["GEMINI_API_KEY"].strip() != "":
             api_key_input = st.secrets["GEMINI_API_KEY"].strip()
-            st.sidebar.success("🔒 Gemini API 金鑰已從雲端安全盾自動加載")
+            st.sidebar.success("🔒 Gemini API 金鑰已使用管理員設定")
     except Exception:
         pass
 
@@ -171,7 +183,7 @@ def render_analysis(auth_user, selected_stock, selected_module, explanation_styl
 
     openai_api_key_input, secret_openai_model = get_openai_secret_values(st.secrets)
     if openai_api_key_input:
-        st.sidebar.success("🔒 ChatGPT API 金鑰已從雲端安全設定載入")
+        st.sidebar.success("🔒 ChatGPT API 金鑰已使用管理員設定")
     else:
         openai_api_key_input = st.sidebar.text_input(
             "請輸入您的 ChatGPT API Key：", type="password", key="openai_api_key_input"
@@ -186,6 +198,8 @@ def render_analysis(auth_user, selected_stock, selected_module, explanation_styl
     chart_controls.markdown("### 🎛️ 看盤資料設定")
     selected_tf = chart_controls.selectbox("⏱️ 看盤 K 線時間軸級別", options=["1分鐘", "5分鐘", "30分鐘", "60分鐘", "1日", "1週", "1個月", "1季", "半年", "1年"], index=4, key="research_chart_timeframe")
     chart_controls.caption(f"目前圖表週期：{selected_tf}")
+    if chart_page or radar_page:
+        chart_controls.caption("Yahoo Finance／yfinance 為非官方行情管道，可能延遲、缺漏或受查詢速率與資料授權限制；用途擴大前應核對來源條款。")
     tf_mapping = {
         "1分鐘": {"p": "7d", "i": "1m"}, "5分鐘": {"p": "7d", "i": "5m"}, "30分鐘": {"p": "30d", "i": "30m"}, "60分鐘": {"p": "60d", "i": "60m"},
         "1日": {"p": "2y", "i": "1d"}, "1週": {"p": "5y", "i": "1wk"}, "1個月": {"p": "max", "i": "1mo"},

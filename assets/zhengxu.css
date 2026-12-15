@@ -134,3 +134,8 @@
     [data-testid="stMetric"] { padding: .45rem .55rem; }
     [data-testid="stMetricValue"] { font-size: 1.1rem; }
 }
+
+/* Hide the previous route's stale headings/data while the replacement loads. */
+[class*="st-key-platform_view_"] [data-testid="stElementContainer"][data-stale="true"] {
+    display: none !important;
+}

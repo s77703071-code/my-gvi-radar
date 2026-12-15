@@ -1,6 +1,8 @@
 """Public welcome, sign-in and account recovery forms."""
 
+import os
 import re
+from urllib.parse import urlsplit
 import time
 import streamlit as st
 
@@ -13,12 +15,14 @@ from .account_deletion import render_account_deletion_request
 from .accounts import (
     _complete_supabase_password_reset,
     _register_account,
+    _refresh_account_session,
     _request_supabase_password_reset,
     _verify_account,
     update_own_display_name,
 )
 from .foundation import AccountScope, Failure, ServiceReadError, feature_enabled
 from .simulation_api import request_simulation_rpc
+from .research_workflow_view import render_research_workflow
 from .workbench import (
     _logout_account,
 )
@@ -77,14 +81,61 @@ def _render_account_profile(account):
                 st.rerun()
 
 
+def _public_information_url(setting):
+    try:
+        value = os.environ.get(setting) or st.secrets.get(setting, "")
+    except Exception:
+        value = os.environ.get(setting, "")
+    try:
+        url = urlsplit(str(value).strip())
+        if (url.scheme == "https" and url.hostname and not url.username and not url.password
+                and not any(ch.isspace() for ch in url.geturl())):
+            return url.geturl()
+    except ValueError:
+        pass
+    return ""
+
+
+def _render_public_information():
+    st.caption("正序專案維護。本平台協助查核行情、測試策略與整理投資組合，不提供下單或報酬保證。")
+    with st.expander("關於正序、資料與投資風險"):
+        st.write(
+            "先核對行情來源與日期，再用回測或模擬比較策略；最後可回到投資組合查看資金與風險。"
+            "示範採固定資料，不需登入。回測不代表未來績效；行情商或模型可能延遲、缺漏或出錯，請自行查證。"
+        )
+        st.write(
+            "登入與驗證由 Supabase Auth 提供。平台使用帳號識別登入者，"
+            "投資帳本與其他個人資料功能依帳號及目前啟用的權限分開。"
+        )
+        for label, key in (
+            ("隱私政策", "GVI_PUBLIC_PRIVACY_URL"),
+            ("使用條款", "GVI_PUBLIC_TERMS_URL"),
+            ("聯絡維護者", "GVI_PUBLIC_CONTACT_URL"),
+        ):
+            url = _public_information_url(key)
+            if url:
+                st.link_button(label, url)
+            else:
+                st.caption(f"{label}連結尚未公開。")
+
+
 def render_account_gate():
     st.sidebar.markdown("### 正序")
     if st.session_state.pop("account_relogin_requested", False):
         _logout_account()
         st.session_state["account_login_view"] = True
     auth_user = st.session_state.get("auth_user")
+    if auth_user and feature_enabled("GVI_AUTH_SESSION_REFRESH"):
+        refreshed = _refresh_account_session(auth_user)
+        if refreshed is not None and refreshed is not auth_user:
+            st.session_state["auth_user"] = refreshed
+    else:
+        refreshed = auth_user
+    auth_user = refreshed
     expires_at = auth_user.get("access_expires_at") if auth_user else None
-    if expires_at is not None and expires_at <= time.time():
+    if (auth_user is None and st.session_state.get("auth_user")) or (
+        expires_at is not None and expires_at <= time.time()
+    ):
         _logout_account()
         st.session_state["account_login_view"] = True
         auth_user = None
@@ -113,12 +164,19 @@ def render_account_gate():
         if feature_enabled("GVI_ACCOUNT_DELETION_REQUEST"):
             render_account_deletion_request(auth_user)
     else:
-        st.sidebar.caption("登入後可使用操盤終端，投資組合資料依帳號分開保存。")
+        st.sidebar.caption("登入後可使用投資工作台，投資組合資料依帳號分開保存。")
+        if st.session_state.get("account_public_demo", False):
+            if st.button("返回正序首頁", key="close_public_demo"):
+                st.session_state.pop("account_public_demo", None)
+                st.rerun()
+            st.caption("這是免登入的固定資料示範，不會讀取投資帳本。")
+            render_research_workflow({"id": 1}, None, demo_only=True)
+            st.stop()
         if not st.session_state.get("account_login_view", False):
             st.markdown("""
                 <section class="zhengxu-login-hero">
                   <h1>正序投資研究與管理</h1>
-                  <p>登入後可使用市場分析、策略研究與個人投資組合。</p>
+                  <p>查核行情、比較策略、管理投資組合。用可追溯的資料做自己的投資研究。</p>
                 </section>
             """, unsafe_allow_html=True)
             splash_cols = st.columns([1, 1.3, 1])
@@ -126,12 +184,16 @@ def render_account_gate():
                 if st.button("🔐 登入或建立帳號", type="primary", use_container_width=True, key="open_account_login"):
                     st.session_state["account_login_view"] = True
                     st.rerun()
+                if st.button("看免登入示範", width="stretch", key="open_public_demo"):
+                    st.session_state["account_public_demo"] = True
+                    st.rerun()
+            _render_public_information()
             st.stop()
 
         st.markdown("""
             <div style="max-width:820px;margin:1.5rem auto 1rem;text-align:center;">
-              <div style="color:#60a5fa;font-size:.75rem;font-weight:800;letter-spacing:.14em;">SECURE INVESTMENT WORKSPACE</div>
-              <h2 style="margin:.35rem 0 .25rem;">登入操盤手終端</h2>
+              <div style="color:#60a5fa;font-size:.75rem;font-weight:800;letter-spacing:.14em;">INVESTMENT RESEARCH WORKSPACE</div>
+              <h2 style="margin:.35rem 0 .25rem;">登入正序投資工作台</h2>
               <p style="color:#94a3b8;margin:0;">投資組合資料僅會顯示在登入帳號中。</p>
             </div>
         """, unsafe_allow_html=True)
@@ -146,6 +208,8 @@ def render_account_gate():
                 if login_submit:
                     account = _verify_account(login_name, login_password)
                     if account:
+                        if not feature_enabled("GVI_AUTH_SESSION_REFRESH"):
+                            account.pop("refresh_token", None)
                         st.session_state["auth_user"] = account
                         st.session_state.pop("account_login_view", None)
                         st.rerun()
@@ -178,10 +242,8 @@ def render_account_gate():
                                 }
                                 st.session_state.pop("account_login_view", None)
                                 st.rerun()
-                        except ValueError as exc:
-                            st.error(f"註冊未完成：{exc}")
-                        except Exception as exc:
-                            st.error(f"註冊未完成：{exc}")
+                        except Exception:
+                            st.error("註冊未完成。請核對資料或稍後重試。")
             with reset_tab:
                 st.caption("Supabase 將寄送一次性驗證碼；請在信件範本中使用 {{ .Token }}，再於此輸入驗證碼。")
                 with st.form("password_reset_request_form_main"):
@@ -195,8 +257,8 @@ def render_account_gate():
                             _request_supabase_password_reset(reset_email)
                             st.session_state["supabase_reset_email"] = reset_email
                             st.success("若此 Email 已註冊，Supabase 將寄送驗證碼。請查看收件匣及垃圾郵件匣。")
-                        except Exception as exc:
-                            st.error(f"目前無法寄送重設信：{exc}")
+                        except Exception:
+                            st.error("目前無法寄送重設信。請稍後再試。")
                 pending_reset_email = st.session_state.get("supabase_reset_email", "")
                 if pending_reset_email:
                     with st.form("password_reset_complete_form_main"):
@@ -219,8 +281,8 @@ def render_account_gate():
                                 )
                                 st.session_state.pop("supabase_reset_email", None)
                                 st.success("密碼已重設，請使用新密碼登入。")
-                            except Exception as exc:
-                                st.error(f"密碼重設失敗：{exc}")
+                            except Exception:
+                                st.error("密碼重設失敗。請核對驗證碼或重新申請。")
         back_cols = st.columns([1, 1.5, 1])
         with back_cols[1]:
             if st.button("返回首頁", key="account_login_back", use_container_width=True):
