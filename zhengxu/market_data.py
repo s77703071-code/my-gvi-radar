@@ -1,6 +1,8 @@
 """Market sources, cached market data and market analysis helpers."""
 
+from contextlib import closing
 from math import isfinite
+from pathlib import Path
 from typing import Mapping
 import csv
 import io
@@ -1301,16 +1303,31 @@ def institutional_top10_sort_specs(investor):
     ]
 
 
+def institutional_top10_snapshot_date(ranking_data):
+    """Require both market boards to cover the same identifiable report day."""
+    if (not isinstance(ranking_data, pd.DataFrame) or ranking_data.empty
+            or not {"市場", "資料日期"}.issubset(ranking_data.columns)):
+        return None
+    if set(ranking_data["市場"].dropna()) != {"上市", "上櫃"}:
+        return None
+    dates = ranking_data["資料日期"].map(_normalize_chip_trade_date)
+    if ranking_data["市場"].isna().any() or dates.isna().any() or dates.nunique() != 1:
+        return None
+    for investor in ('外資', '投信', '自營商'):
+        for column, _, _ in institutional_top10_sort_specs(investor):
+            if column not in ranking_data:
+                return None
+            valid = ranking_data.loc[ranking_data[column].map(lambda value: _finite_number(value) is not None)]
+            if set(valid["市場"]) != {"上市", "上櫃"}:
+                return None
+    return str(dates.iloc[0])
+
+
 def save_institutional_top10_snapshot(ranking_data):
-    """Persist current Top 10 membership once per latest available report date."""
-    if not isinstance(ranking_data, pd.DataFrame) or ranking_data.empty or '資料日期' not in ranking_data:
+    """An explicit recording only; preserve the first capture of each report day."""
+    snapshot_date = institutional_top10_snapshot_date(ranking_data)
+    if not snapshot_date:
         return None, 0
-    if not {'上市', '上櫃'}.issubset(set(ranking_data.get('市場', pd.Series(dtype=str)).dropna().astype(str))):
-        return None, 0
-    normalized_dates = ranking_data['資料日期'].map(_normalize_chip_trade_date).dropna()
-    if normalized_dates.empty:
-        return None, 0
-    snapshot_date = str(normalized_dates.max())
     captured_at = pd.Timestamp.now(tz='Asia/Taipei').isoformat(timespec='seconds')
     rows = []
     snapshot_days = []
@@ -1333,9 +1350,14 @@ def save_institutional_top10_snapshot(ranking_data):
                     captured_at,
                 ))
     try:
-        with sqlite3.connect(DB_FILE, timeout=30) as conn:
-            conn.execute('DELETE FROM institutional_top10_appearances WHERE snapshot_date=?', (snapshot_date,))
-            conn.execute('DELETE FROM institutional_top10_snapshot_days WHERE snapshot_date=?', (snapshot_date,))
+        with closing(sqlite3.connect(DB_FILE, timeout=30)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                'SELECT COUNT(*) FROM institutional_top10_appearances WHERE snapshot_date=?',
+                (snapshot_date,),
+            ).fetchone()[0]
+            if existing:
+                return snapshot_date, existing
             conn.executemany('''INSERT INTO institutional_top10_snapshot_days
                 (snapshot_date, investor, ranking_type, captured_at) VALUES (?, ?, ?, ?)''', snapshot_days)
             conn.executemany('''INSERT INTO institutional_top10_appearances
@@ -1346,12 +1368,25 @@ def save_institutional_top10_snapshot(ranking_data):
         return snapshot_date, 0
 
 
+def _connect_institutional_history():
+    # SQLite's default connection creates a file even for a SELECT on a missing database.
+    return sqlite3.connect(Path(DB_FILE).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+
+
+def load_latest_institutional_top10_snapshot_date():
+    try:
+        with closing(_connect_institutional_history()) as conn:
+            return conn.execute('SELECT MAX(snapshot_date) FROM institutional_top10_snapshot_days').fetchone()[0]
+    except sqlite3.Error:
+        return None
+
+
 def load_institutional_top10_consecutive_appearances(investor, snapshot_date, lookback_snapshots=120):
     """List current Top 10 entries with consecutive captured snapshots in the same category."""
     if not snapshot_date:
         return pd.DataFrame()
     try:
-        with sqlite3.connect(DB_FILE, timeout=30) as conn:
+        with closing(_connect_institutional_history()) as conn:
             history = pd.read_sql_query('''
                 SELECT snapshot_date, investor, ranking_type, ticker, stock_name, market, data_date, rank_value
                 FROM institutional_top10_appearances

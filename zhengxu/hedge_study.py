@@ -28,7 +28,7 @@ class HedgePath:
         return worst * 100
 
 
-def check_hedge_rules(thresholds, fractions, total, reserve, trade_cost_pct):
+def check_hedge_rules(thresholds, fractions, total, reserve, trade_cost_pct, *, allow_zero_reserve=False):
     triggers = tuple(ledger_number(item) for item in thresholds)
     allocations = tuple(ledger_number(item) for item in fractions)
     capital, budget, cost = (ledger_number(item) for item in (total,reserve,trade_cost_pct))
@@ -38,8 +38,10 @@ def check_hedge_rules(thresholds, fractions, total, reserve, trade_cost_pct):
     if (len(allocations) != 4 or any(value is None for value in allocations)
             or not 0 <= allocations[0] <= allocations[1] <= allocations[2] <= allocations[3] <= 100):
         raise ValueError("四級避險比例須為預留資金的 0% 至 100%，並依序遞增。")
-    if capital is None or budget is None or not 0 < budget < capital:
-        raise ValueError("預留避險資金須大於零，且低於共同研究本金。")
+    if (capital is None or budget is None or not 0 <= budget < capital
+            or (budget == 0 and not allow_zero_reserve)):
+        raise ValueError("預留避險資金不得為負且須低於共同研究本金。" if allow_zero_reserve
+                         else "預留避險資金須大於零，且低於共同研究本金。")
     if cost is None or not 0 <= cost < 100:
         raise ValueError("避險交易成本需介於 0% 至未滿 100%。")
     return triggers,tuple(value/100 for value in allocations),capital,budget,cost/100

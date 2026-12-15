@@ -14,6 +14,7 @@ import requests
 import streamlit as st
 import streamlit.components.v1 as components
 
+from .account_research_notes import render_research_notes
 from .accounts import (
     DUAL_GRID_SUPABASE_URL,
     STAGING_SUPABASE_PROJECT_REF,
@@ -1038,6 +1039,10 @@ def _render_pilot_holdings(account, data, *, scope, open_chart, read_only=False)
         st.markdown("#### 持倉")
         labels = {key: label for key, label in PILOT_POSITION_COLUMNS.items() if key != "legacy_id"}
         st.dataframe([{label: row[key] for key, label in labels.items()} for row in positions], hide_index=True)
+        render_research_notes(account, "holding", {
+            f"{row['legacy_id']}:{row['symbol']}": f"{row['symbol']} · {row['name']}（持倉 {row['legacy_id']}）"
+            for row in positions
+        })
     if st.button("準備匯出我的投資組合", key="portfolio_prepare_export"):
         filename, content = _encode_portfolio_export(
             data["settings"] or {},

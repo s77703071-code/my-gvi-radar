@@ -40,3 +40,27 @@ COMMUNITY = "💬 公告與討論"
 BACKGROUND = "🛠️ 背景工作"
 HEDGE = "🛡️ 智慧避險"
 TRADE_JOURNAL = "📓 交易與研究日誌"
+
+
+
+def analysis_feature_statuses(factor_study_enabled):
+    """Map user-visible research capabilities to real runs, not new routes."""
+    return (
+        (
+            "GVI 因子驗證",
+            "可使用" if factor_study_enabled else "此環境未開放",
+            "三核心策略雷達 → 因子驗證 → 驗證 GVI 與 QARP（需歷史公告財務 CSV）。"
+            if factor_study_enabled else
+            "歷史驗證入口尚未啟用；三核心策略雷達原有 GVI 篩選不受影響。",
+        ),
+        (
+            "熱力圖",
+            "回測內提供，非獨立模組",
+            "技術指標自訂策略回測完成且有期間報酬後，查看「每期報酬顏色表」；不是全市場熱力圖。",
+        ),
+        (
+            "進出場時機",
+            "未開放獨立模組",
+            "可在技術指標自訂策略回測檢查策略進出條件；不提供即時買賣指令。",
+        ),
+    )

@@ -11,8 +11,7 @@ from .fixed_grid_study import GridPlan, replay_fixed_grid
 from .grid import _dual_grid_backtest
 from .grid_accounting import GridAccounting, GridInventoryMark, GridResearchFill, ZERO
 from .grid_market_regime import MARKET_REGIMES
-from .hedge_grid_study import _validated_prices, portfolio_price_basis, study_hedge_grid, total_return_price
-from .hedge_study import check_hedge_rules
+from .hedge_grid_study import _validated_prices, grid_funding_rules, portfolio_price_basis, study_hedge_grid, total_return_price
 
 
 GRID_COMPARISON_VERSION = "3"
@@ -48,6 +47,8 @@ class GridComparison:
     traditional_plan: GridPlan
     dual_levels: tuple[float, float, int]
     version: str = GRID_COMPARISON_VERSION
+    primary_budget: Decimal | None = None
+    hedge_budget: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -168,15 +169,13 @@ def compare_hedge_grid(frame, hedge_close, grid_plan, hedge_plan, costs, *, extr
     distributions = (_validated_prices(frame["Dividends"], dates, "主要標的分配", allow_zero=True)
                      if "Dividends" in frame else None)
     hedge_close = _validated_prices(hedge_close, dates, "避險標的收盤價")
-    _, _, capital, reserve, _ = check_hedge_rules(
-        hedge_plan.risk_thresholds, hedge_plan.risk_allocations_pct, hedge_plan.total,
-        hedge_plan.reserve, hedge_plan.trade_cost_pct,
-    )
+    (_, _, capital, reserve, _), primary_capital, _ = grid_funding_rules(hedge_plan)
+    independent = hedge_plan.primary_budget is not None
+    reserved_cash = capital - primary_capital if independent else reserve
     rates = tuple(ledger_number(rate) for rate in costs)
     if len(rates) != 3 or any(rate is None or not 0 <= rate <= 5 for rate in rates):
         raise ValueError("手續費、賣出稅及滑價須各介於 0% 至 5%。")
     fee, tax, slip = (rate / 100 for rate in rates)
-    primary_capital = capital - reserve
     sessions = dates[CALIBRATION_SESSIONS:]
     fixed = replay_fixed_grid(frame, replace(grid_plan, capital=primary_capital), rates,
                              calibrate=True, distributions=distributions)
@@ -191,10 +190,11 @@ def compare_hedge_grid(frame, hedge_close, grid_plan, hedge_plan, costs, *, extr
     if not pd.DatetimeIndex(dual_curve["日期"]).equals(sessions) or len(fixed.grid_marks) != len(sessions):
         raise ValueError("各組策略的樣本外日期未完全對齊。")
 
-    hold_marks,hold_fills = _buy_hold_marks(close.loc[sessions],distributions,capital,fee+slip,grid_plan.symbol)
-    paths = [_marks_path("buy_hold",hold_marks,fills=hold_fills),
-             _marks_path("traditional_grid",fixed.grid_marks,reserve,fills=fixed.grid_fills),
-             _marks_path("dual_grid",dual_marks,reserve,fills=dual_fills)]
+    hold_marks,hold_fills = _buy_hold_marks(close.loc[sessions],distributions,
+                                          primary_capital if independent else capital,fee+slip,grid_plan.symbol)
+    paths = [_marks_path("buy_hold",hold_marks,reserved_cash if independent else ZERO,fills=hold_fills),
+             _marks_path("traditional_grid",fixed.grid_marks,reserved_cash,fills=fixed.grid_fills),
+             _marks_path("dual_grid",dual_marks,reserved_cash,fills=dual_fills)]
     base_equity,base_exposure = _valued_marks(dual_marks,dates,sessions,primary_capital)
     selected = ["fixed", "dynamic"]
     if extra_mode is not None and extra_mode not in (*selected,"portfolio"):
@@ -216,12 +216,13 @@ def compare_hedge_grid(frame, hedge_close, grid_plan, hedge_plan, costs, *, extr
         overlay = study_hedge_grid(replace(hedge_plan,mode="portfolio"),equity,exposure,hedge_close,
                                    evaluation_start=sessions[0],portfolio_basis=(signal,exposure),
                                    hedge_distributions=hedge_distributions)
-        paths.extend((_marks_path("portfolio_unhedged",marks,reserve,fills=fills,basket_exposures=basket_exposures),
+        paths.extend((_marks_path("portfolio_unhedged",marks,reserved_cash,fills=fills,basket_exposures=basket_exposures),
                       _marks_path("hedge_portfolio",marks,hedge_marks=overlay.marks,fills=fills,
                                   hedge_symbol=hedge_symbol,basket_exposures=basket_exposures)))
     dual_levels = (dual_evidence["lower"], dual_evidence["upper"], grid_plan.count)
     return GridComparison(capital, dates[0], dates[CALIBRATION_SESSIONS - 1], sessions, tuple(paths),
-                          fixed.plan, dual_levels)
+                          fixed.plan, dual_levels, primary_budget=primary_capital if independent else None,
+                          hedge_budget=reserve if independent else None)
 
 
 def comparison_metrics(result, path, *, legacy_annualization=False):

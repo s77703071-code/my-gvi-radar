@@ -26,9 +26,8 @@ from .hedge_grid_history import (
     grid_price_source, read_hedge_grid_history,
 )
 from .hedge_grid_portfolio import GridPortfolioContext, grid_portfolio_context
-from .hedge_grid_study import HEDGE_GRID_MODES, HEDGE_GRID_VERSION, MODE_NAMES, STRATEGIES, HedgeGridPlan
+from .hedge_grid_study import HEDGE_GRID_MODES, HEDGE_GRID_VERSION, MODE_NAMES, STRATEGIES, HedgeGridPlan, grid_funding_rules
 from .hedge_grid_trade_log import render_grid_fill_log
-from .hedge_study import check_hedge_rules
 from .radar_daily import radar_reference
 from .research_handoff import HEDGE_HANDOFF_KEY, open_research_with_evidence
 from .research_strategy_evidence import json_bytes
@@ -85,26 +84,50 @@ def _weights(raw):
     return weights
 
 
+DEFAULT_GRID_COSTS = (0.1425, 0.3, 0.05)
+DEFAULT_RISK_TRIGGERS = (5.0, 10.0, 15.0)
+DEFAULT_RISK_ALLOCATIONS = (10.0, 25.0, 40.0, 50.0)
+DEFAULT_FIXED_FRACTION = 25.0
+
+
 def _hedge_form(primary, mode, can_read_ledger, scope):
-    yesterday = date.today() - timedelta(days=1)
+    primary = primary or "2603.TW"
+    reference, market, *_ = radar_reference(primary)
+    zone = "Asia/Taipei" if market == "XTAI" else "America/New_York"
+    yesterday = datetime.now(ZoneInfo(zone)).date() - timedelta(days=1)
+    examples = ("00632R.TW", "00664R.TW") if market == "XTAI" else ("SH",)
+    examples = tuple(symbol for symbol in examples if symbol != reference)
     with st.form("workbench_hedge_grid_inputs"):
+        st.caption("以下為研究示例，不是交易建議。可先用預填參數執行，或輸入同市場避險標的。")
         first, second, start_col, end_col = st.columns(4)
         stock = first.text_input("主要標的", value=primary, max_chars=24)
-        hedge = second.text_input("避險標的", max_chars=24)
-        start = start_col.date_input("區間起日", yesterday - timedelta(days=730), max_value=yesterday)
+        suggested = second.selectbox("避險標的示例", examples)
+        start = start_col.date_input("區間起日", yesterday - timedelta(days=185), max_value=yesterday)
         end = end_col.date_input("區間迄日", yesterday, max_value=yesterday)
+        hedge = (st.text_input("自訂避險標的（選填，優先於示例）", max_chars=24).strip() or suggested)
+        st.caption("反向 ETF 通常追蹤單日反向報酬；每日重置、波動與費用會造成累積偏離，"
+                   "不保證長期或個股對沖有效。")
         weights = None
         if mode == "portfolio":
-            share = st.number_input("網格占非避險資金的比重（%）",0.1,99.9,None,step=1.0)
-            basket = st.text_area("其餘資金的歷史配置，逐行填寫（如 AAPL=60）",
-                                  help="未配置的比重以現金持有。請填寫研究開始當時可取得的配置。",
+            share = st.number_input("網格占非避險資金的比重（%）",0.1,99.9,50.0,step=1.0)
+            example_allocation = "0050.TW=60" if market == "XTAI" else "SPY=60"
+            basket = st.text_area("其餘資金的歷史配置，逐行填寫",
+                                  value=example_allocation,
+                                  help="預設為示例，未配置的比重以現金持有。真實研究請填寫起始當時可取得的配置。",
                                   max_chars=400)
             weights = (basket,share)
         first, second, third, fourth = st.columns(4)
-        total = first.number_input("共同研究本金", min_value=0.0, value=None, step=1000.0)
-        reserve = second.number_input("預留避險資金", min_value=0.0, value=None, step=1000.0)
-        hedge_cost = third.number_input("避險單邊成本（%）", 0.0, 5.0, None, step=0.01, format="%.4f")
-        fixed = fourth.number_input("固定使用預留資金（%）", 0.0, 100.0, None, step=1.0)
+        total = first.number_input("共同研究本金", min_value=0.0, value=100000.0, step=1000.0)
+        reserve = second.number_input("預留避險資金", min_value=0.0, value=20000.0, step=1000.0)
+        hedge_cost = third.number_input("避險單邊成本（%）", 0.0, 5.0, 0.1425, step=0.01, format="%.4f")
+        base_budget = st.number_input("主要策略資金（固定比較基準）", min_value=0.01,
+                                      value=70000.0, step=1000.0,
+                                      help="本金扣除主要策略資金與避險預留後為保留現金。"
+                                           "只改避險預留時，未對沖策略保有相同的主要資金與總本金。")
+        if mode == "portfolio":
+            st.caption("組合線的主要策略資金由網格與組合持有共同分配。")
+        fixed = (fourth.number_input("固定使用預留資金（%）", 0.0, 100.0, DEFAULT_FIXED_FRACTION, step=1.0)
+                 if mode == "fixed" else DEFAULT_FIXED_FRACTION)
         check_ledger = can_read_ledger and st.checkbox("比對目前台幣投資組合的資金預算與風險")
         performance_archive = None
         if can_read_ledger and feature_enabled("GVI_PORTFOLIO_ADJUSTED_PERFORMANCE"):
@@ -113,14 +136,22 @@ def _hedge_form(primary, mode, can_read_ledger, scope):
                 help="上傳後會使用同一帳本的全部快照比對調整後回撤及現行門檻。請從投資組合的風險頁匯出。")
         with st.expander("網格、四級避險與市場判定設定"):
             row = st.columns(4)
-            costs = tuple(field.number_input(label,0.0,5.0,None,step=0.01,format="%.4f")
-                          for field,label in zip(row[:3],("手續費（%）","賣出稅（%）","滑價（%）"),strict=True))
+            defaults = DEFAULT_GRID_COSTS if market == "XTAI" else (0.0,0.0,0.05)
+            costs = tuple(field.number_input(label,0.0,5.0,default,step=0.01,format="%.4f")
+                          for field,label,default in zip(
+                              row[:3],("手續費（%）","賣出稅（%）","滑價（%）"),defaults,strict=True))
             levels = row[3].number_input("雙策略格數",3,50,7)
             st.caption("固定價位網格以 60 筆校準期決定區間與格數，比較採 50% 初始持股與固定股數。")
-            triggers = tuple(col.number_input(f"第 {i} 級回撤起點（%）",0.0,99.99,None,step=0.1)
-                             for i,col in enumerate(st.columns(3),2))
-            allocations = tuple(col.number_input(f"第 {i} 級預留使用率（%）",0.0,100.0,None,step=1.0)
-                                for i,col in enumerate(st.columns(4),1))
+            triggers, allocations = DEFAULT_RISK_TRIGGERS, DEFAULT_RISK_ALLOCATIONS
+            if mode == "dynamic":
+                triggers = tuple(col.number_input(f"第 {i} 級回撤起點（%）",0.0,99.99,default,step=0.1)
+                                 for i,(col,default) in enumerate(zip(st.columns(3),triggers,strict=True),2))
+                allocations = tuple(col.number_input(f"第 {i} 級預留使用率（%）",0.0,100.0,default,step=1.0)
+                                    for i,(col,default) in enumerate(zip(st.columns(4),allocations,strict=True),1))
+            else:
+                st.caption("四級對照線固定用範例：回撤門檻 5／10／15%，預留使用率 10／25／40／50%。")
+            if mode != "fixed":
+                st.caption("固定比例對照線使用範例：動用預留資金的 25%。")
             stat1, stat2 = st.columns(2)
             lookback = stat1.number_input("避險證據觀察日",20,252,60)
             inverse_min = stat2.number_input("最低反向相關強度",0.0,1.0,0.3,step=0.05)
@@ -140,7 +171,7 @@ def _hedge_form(primary, mode, can_read_ledger, scope):
         price_only = st.checkbox("略過公司事件，僅做價格試算（不計股息、拆股及其他分配）",
                                  help="只供試算。日線仍須對齊；不會輸出正式研究快照、AI 解讀或交接。")
         submitted = st.form_submit_button("執行樣本外比較")
-    hedge_plan = HedgeGridPlan(mode,total,reserve,hedge_cost,triggers,allocations,fixed,lookback,inverse_min)
+    hedge_plan = HedgeGridPlan(mode,total,reserve,hedge_cost,triggers,allocations,fixed,lookback,inverse_min,base_budget)
     market_policy = GridMarketPolicy(short,long,short_move,long_move,high,extreme,shock,frozenset(eligible))
     return (submitted, stock, hedge, start, end, hedge_plan, market_policy, (levels,costs), weights,
             check_ledger, performance_archive, price_only)
@@ -342,7 +373,15 @@ def _results(history, result, market, portfolio, archive):
     rows = []
     for path in result.paths:
         m = comparison_metrics(result,path)
-        rows.append({"策略":STRATEGIES[path.strategy], "期末淨值":float(m["ending_equity"]),
+        funding = {}
+        if result.primary_budget is not None:
+            active_reserve = result.hedge_budget if path.hedge_marks else 0
+            funding = {
+                "主要策略資金":float(result.primary_budget),
+                "避險預留":float(active_reserve),
+                "起始保留現金":float(result.initial_capital - result.primary_budget - active_reserve),
+            }
+        rows.append({"策略":STRATEGIES[path.strategy], **funding, "期末淨值":float(m["ending_equity"]),
                      "累積報酬（%）":m["cumulative_return"]*100, "年化報酬（%）":_percent(m["annualized_return"]),
                      "最大回撤（%）":m["max_drawdown"]*100, "夏普":m["sharpe"], "索提諾":m["sortino"], "卡瑪":m["calmar"],
                      "資金使用率（%）":m["capital_utilization"]*100, "已實現損益":float(m["realized_pnl"]),
@@ -489,11 +528,8 @@ def render_hedge_grid(account, selected_stock, *, read_ledger=None):
             if any(value is None for value in (*costs,hedge_plan.total,hedge_plan.reserve,hedge_plan.trade_cost_pct,
                                                 hedge_plan.fixed_fraction_pct,*hedge_plan.risk_thresholds,
                                                 *hedge_plan.risk_allocations_pct)):
-                raise ValueError("請填寫本金、費用、保留資金及四級門檻。")
-            _, _, _, reserve, _ = check_hedge_rules(
-                hedge_plan.risk_thresholds, hedge_plan.risk_allocations_pct, hedge_plan.total,
-                hedge_plan.reserve, hedge_plan.trade_cost_pct,
-            )
+                raise ValueError("請填完整本模式顯示的研究本金、預留資金、費用或避險參數。")
+            (_, _, _, reserve, _), _, _ = grid_funding_rules(hedge_plan)
             portfolio = None
             if check_ledger or performance_archive is not None:
                 if radar_reference(stock)[1] != "XTAI":

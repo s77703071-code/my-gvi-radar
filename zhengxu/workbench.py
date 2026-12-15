@@ -19,7 +19,7 @@ from .asset_state import build_asset_state
 from .chart_view import daily_candlestick, render_chart_workspace
 from .foundation import ACTIVITY_KEY, AccountScope, ServiceReadError, failure_message, module_events, feature_enabled
 from .hedge_view import render_hedge
-from .module_registry import DUAL_GRID_MODULE, EDUCATION, GRID_COMPARE, GRID_PAGE_KEY, GRID_PAGES, GRID_WORKSPACE
+from .module_registry import DUAL_GRID_MODULE, EDUCATION, FIXED_GRID_PLAN_KEY, GRID_COMPARE, GRID_PAGE_KEY, GRID_PAGES, GRID_WORKSPACE
 from .notifications_view import render_notifications
 from .market_data import (
     INDEX_HISTORY_PERIOD,
@@ -57,6 +57,7 @@ from .storage import (
 
 def _logout_account():
     st.session_state.pop(ACTIVITY_KEY, None)
+    st.session_state.pop(FIXED_GRID_PLAN_KEY, None)
     st.session_state.pop(PILOT_SETTINGS_STATE, None)
     st.session_state.pop(PILOT_POSITION_STATE, None)
     st.session_state.pop(PILOT_POSITION_EDIT_STATE, None)
@@ -73,8 +74,9 @@ def _logout_account():
             "auth_user", "pending_recovery_email", "gemini_api_key_input",
             "openai_api_key_input", "openai_model_input", "sidebar_strategy_selector", "selected_stock_input",
             "trader_backtest_history", "explanation_style_selector", "inst_strategy_flow_streak",
+            "institutional_top10_view",
         ) or key.startswith((
-            "port_", "portfolio_", "dual_grid_", "module_access_", "platform_access_", "login_", "register_", "recovery_",
+            "port_", "portfolio_", "grid_", "dual_grid_", "module_access_", "platform_access_", "login_", "register_", "recovery_",
             "password_reset_", "reset_", "finmind_user_token_",
             "finmind_token_ack_", "finmind_shared_ack_", "branch_data_source_", "broker_branch_ai_",
             "chip_branch_csv_last_",
@@ -82,7 +84,7 @@ def _logout_account():
             "account_profile_", "account_research_export_", "account_membership_export_",
             "account_trade_export_", "account_community_export_", "account_deletion_",
             "ai_report_", "ai_provider_", "send_ai_report_email_",
-            "stock_screen_",
+            "stock_screen_", "research_note_",
             "workbench_", "trader_watchlist_", "trader_watch_ticker_", "observer_action_notice_",
         )):
             st.session_state.pop(key, None)

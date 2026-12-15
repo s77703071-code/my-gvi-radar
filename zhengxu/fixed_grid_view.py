@@ -16,22 +16,29 @@ MODE_NAMES = {1:"固定比例再平衡",2:"固定股數",3:"庫存比例"}
 
 def render_fixed_grid(selected_stock):
     st.subheader("固定價位回測")
-    plan = st.session_state.get(FIXED_GRID_PLAN_KEY)
+    plans = st.session_state.get(FIXED_GRID_PLAN_KEY, {})
+    plan = plans.get(selected_stock) if isinstance(plans, dict) else plans
     if plan is None or plan.symbol != selected_stock:
         st.info("請從參數生成頁送出目前標的的配置。")
         return
     st.write(f"{plan.symbol} · {MODE_NAMES[plan.mode]} · {plan.lower:,.2f} 至 {plan.upper:,.2f} · {plan.count} 格")
     st.caption(f"共同研究本金 {plan.capital:,.0f}，網格初始持股比例 {plan.stock_pct:.0f}%。")
+    st.caption("成本為可修改的示範假設，非各市場或商品的實際費率；本次登入的設定會跨標的保留。")
+    defaults = (0.1425, 0.3, 0.05)
+    saved = st.session_state.get("grid_fixed_costs", defaults)
+    fields = st.columns(3)
+    costs = []
+    for index, (field, label) in enumerate(zip(fields, ("手續費（%）", "賣出稅（%）", "滑價（%）"), strict=True)):
+        key = f"grid_fixed_cost_widget_{index}"
+        if key not in st.session_state:
+            st.session_state[key] = saved[index]
+        costs.append(field.number_input(label, 0.0, 5.0, step=0.0001, format="%.4f", key=key))
+    costs = tuple(costs)
+    st.session_state["grid_fixed_costs"] = costs
     with st.form("workbench_fixed_grid"):
-        analysis = st.radio("價位來源",("以前 60 筆日線校準","使用送出的既定價位"),horizontal=True)
-        fields = st.columns(3)
-        costs = tuple(field.number_input(label,0.0,5.0,None,step=0.01,format="%.4f")
-                      for field,label in zip(fields,("手續費（%）","賣出稅（%）","滑價（%）"),strict=True))
+        analysis = st.radio("價位來源", ("以前 60 筆日線校準", "使用送出的既定價位"), horizontal=True)
         submitted = st.form_submit_button("執行固定價位比較")
     if not submitted:
-        return
-    if any(cost is None for cost in costs):
-        st.warning("請填寫三項交易成本，可輸入零。")
         return
     frame, quote = load_chart_market_quote(plan.symbol,{"p":"1y","i":"1d","auto_adjust":True})
     if frame is None:
