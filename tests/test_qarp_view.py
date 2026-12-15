@@ -15,7 +15,7 @@ features = {
     "2603.TW": {"freeCashflow":23, "marketCap":1000, "trailingPegRatio":1.55},
     "2207.TW": {"freeCashflow":39, "marketCap":1000},
 }
-history = pd.DataFrame({"Close":[100.], "Volume":[500]}, index=pd.DatetimeIndex(["2026-12-14"]))
+history = pd.DataFrame({"Open":[99.], "High":[101.], "Low":[98.], "Close":[100.], "Volume":[500]}, index=pd.DatetimeIndex(["2026-12-14"]))
 with ExitStack() as stack:
     for name in ("render_edgar_financials", "render_taiwan_financials", "render_taiwan_valuation_history",
                  "render_radar_watches", "signature_save_to_db"):

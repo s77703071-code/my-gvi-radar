@@ -323,6 +323,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
         else:
             st.caption("GVI、動能、自由現金流與成長估值是研究用估算；策略評分只表示本次股票池中的相對排序，不是勝率或預期報酬。股票池或勾選條件改變時會重新排名，不宜跨次比較。GVI 假設目前 ROE 未來五年不變，尚未證明能穩定改善績效。價格接近高位可能吸引順勢買盤，也可能增加追價風險；價量動能不是實際籌碼或法人資料。")
         st.caption("選取標的後可即時診斷或加入自訂觀察；手機可直接看重點卡片，不用橫向捲動。")
+        st.caption("研究價格取自該檔最近有效 K 棒；缺 K 棒時若使用本機快取會單獨標示。非即時價，也不等於診斷頁的正式收盤價。")
         st.caption("價量動能為成交量加權估算（−6 至 +6 分，非股價漲跌幅）。連續根數比較相鄰 K 棒的分數；正分也可能連續下降。")
         if "風險狀態" in result_view:
             st.caption("共用風險關卡顯示查核原因與來源。原有篩選與排名依勾選的雷達條件計算。")
@@ -332,7 +333,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             selected_row = choose_compact_result(
                 result_view, key=f"stock_screen_result_card:{generation}", label="選擇要查看的雷達標的",
                 title_fields=("排名", "股票代碼", "股票名稱", "策略評分"),
-                primary=("排名", "股票代碼", "股票名稱", "目前股價", "期末或快取價格", "價格依據",
+                primary=("排名", "股票代碼", "股票名稱", "研究價格", "價格依據",
                          "策略評分", "風險狀態", "行情日期"),
             )
         else:
@@ -397,12 +398,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
                         row = refreshed
                 ch_name = STOCK_NAME_MAP.get(t, t)
                 try:
-                    if cfg.get("calendar_months"):
-                        df_hist = download_chart_history(t, cfg)
-                        if df_hist is None:
-                            df_hist = pd.DataFrame(columns=["Close", "Low", "Volume"], index=pd.DatetimeIndex([]))
-                    else:
-                        df_hist = yf.download(t, period=cfg["p"], interval=cfg["i"], progress=False, timeout=8)
+                    df_hist = download_chart_history(t, cfg, timeout=8)
                 except Exception as error:
                     kind = "逾時" if isinstance(error, (requests.exceptions.Timeout, TimeoutError)) else "讀取失敗"
                     report_issue("Yahoo Finance 歷史 K 棒", kind)
@@ -423,14 +419,12 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
                 if scope is not None:
                     captures[t] = observation.evidence
 
-                price_label = "目前股價"
-                if cfg.get("calendar_months"):
-                    price_label = "期末或快取價格"
                 raw_portfolio.append({
                     "價格依據": observation.price_basis,
-                    "行情日期": display_iso_date(None if observation.evidence.dates == "待核對"
-                                                else observation.evidence.dates),
-                    '股票代碼': t, '股票名稱': ch_name, price_label: observation.price,
+                    "行情日期": (observation.evidence.dates if "分鐘" in selected_tf
+                                else display_iso_date(None if observation.evidence.dates == "待核對"
+                                                      else observation.evidence.dates)),
+                    '股票代碼': t, '股票名稱': ch_name, "研究價格": observation.price,
                     'GVI值': gvi_live,
                     '動能分數': momentum_value,
                     '自由現金流收益': fcf_yield,
@@ -475,9 +469,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             df_res['自由現金流收益率'] = df_res['自由現金流收益'].apply(lambda x: f"{x:.2f}%" if (pd.notnull(x) and x is not None) else "資料不足")
             df_res['本益成長比(PEG)'] = df_res['本益成長比(PEG)'].apply(lambda x: f"{x:.2f}" if (pd.notnull(x) and x is not None) else "資料不足")
 
-            cols = ['排名', '股票代碼', '股票名稱', '目前股價', '策略評分']
-            if cfg.get("calendar_months"):
-                cols[3:4] = ["期末或快取價格", "價格依據"]
+            cols = ['排名', '股票代碼', '股票名稱', '研究價格', '價格依據', '策略評分']
             if strat_gvi: cols.append('GVI價值指標')
             if strat_momentum: cols.append('動能(創高距離)')
             if strat_qarp: cols.extend(['自由現金流收益率', '本益成長比(PEG)', 'QARP 資料說明'])
@@ -487,7 +479,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
 
             result = df_res[cols]
         else:
-            result = pd.DataFrame(columns=['排名', '股票代碼', '股票名稱', '目前股價', '策略評分'])
+            result = pd.DataFrame(columns=['排名', '股票代碼', '股票名稱', '研究價格', '價格依據', '策略評分'])
         st.session_state["stock_screen_result"] = {
             "view": result.copy(), "title": title, "qarp": qarp_summary, "audit": audit, "generation": generation,
             "criteria": (chosen, selected_tf), "owner": scope, "partial": partial,

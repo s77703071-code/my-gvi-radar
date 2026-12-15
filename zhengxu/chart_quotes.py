@@ -1,5 +1,6 @@
 """Validate chart quotes and preserve the last usable response per view."""
 
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -47,7 +48,7 @@ def _aggregate_monthly_bars(frame, months, first_day, last_day):
     return result
 
 
-def download_chart_history(ticker, config, *, start=None, end=None):
+def download_chart_history(ticker, config, *, start=None, end=None, timeout=None):
     """Download one price history. The optional end date is inclusive."""
     months = config.get("calendar_months")
     options = {name: config[name] for name in ("auto_adjust",) if name in config}
@@ -56,6 +57,8 @@ def download_chart_history(ticker, config, *, start=None, end=None):
     else:
         options["start"] = f"{pd.Timestamp(start):%Y-%m-%d}"
         options["end"] = f"{pd.Timestamp(end) + pd.Timedelta(days=1):%Y-%m-%d}"
+    if timeout is not None:
+        options["timeout"] = timeout
     frame = yf.download(ticker, interval=config["i"], progress=False, **options)
     if not isinstance(frame, pd.DataFrame) or not isinstance(frame.index, pd.DatetimeIndex):
         return None
@@ -115,6 +118,25 @@ def load_chart_market_quote(ticker, config):
         quote = MarketQuote(ticker, CHART_QUOTE_SOURCE, QuoteKind.CHART_BAR, status,
                             Decimal(str(frame["Close"].iloc[-1])), as_of, currency)
     return frame, quote
+
+
+def displayed_chart_quote(quote, frame, interval):
+    """Bind captions and research values to the last bar actually displayed."""
+    stamp = frame.index[-1]
+    return replace(quote, price=Decimal(str(frame["Close"].iloc[-1])),
+                   as_of=stamp if interval.endswith("m") else stamp.date())
+
+
+def official_daily_chart_gap(official, chart, interval):
+    if (interval != "1d" or official is None or official.symbol != chart.symbol
+            or official.kind is not QuoteKind.OFFICIAL_CLOSE or chart.kind is not QuoteKind.CHART_BAR
+            or official.as_of is None or chart.as_of is None):
+        return None
+    if chart.as_of < official.as_of:
+        return (f"{chart.source} 日 K 截至 {chart.as_of:%Y-%m-%d}；"
+                f"{official.source} 已取得 {official.as_of:%Y-%m-%d} 的正式收盤價。"
+                "圖表沒有該日 K 棒，未以單一收盤價補造。")
+    return None
 
 
 def chart_time_label(timestamp, interval, ticker):

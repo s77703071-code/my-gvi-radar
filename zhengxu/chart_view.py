@@ -46,6 +46,17 @@ def render_chart_workspace(fig, user_id, ticker, label="個股 K 線與技術指
     )
 
 
+def visible_candle_price_range(prices, bars):
+    """Fit the initial price axis to visible candles, not old prices or drawings."""
+    visible = prices.tail(bars)
+    low = _finite_number(visible["Low"].min())
+    high = _finite_number(visible["High"].max())
+    if low is None or high is None or low <= 0 or high < low:
+        return None
+    pad = max((high - low) * 0.06, high * 0.005)
+    return [max(0, low - pad), high + pad]
+
+
 def daily_candlestick(prices, label):
     return go.Candlestick(x=prices.index,open=prices["Open"],high=prices["High"],
                           low=prices["Low"],close=prices["Close"],name=label,
@@ -134,6 +145,8 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
     legacy_chart = st.checkbox("原有圖表與舊標記", key="show_legacy_chart", help="切回原本介面查看先前的畫線與文字標記。")
     if df_chart.attrs.get("quote_caption"):
         st.caption(df_chart.attrs["quote_caption"])
+    if df_chart.attrs.get("quote_gap"):
+        st.warning(df_chart.attrs["quote_gap"])
     selected_indicator_text = ", ".join(selected_chart_indicators) if selected_chart_indicators else "未選擇"
     selected_overlay_text = ", ".join(selected_chart_overlays) if selected_chart_overlays else "未選擇"
     st.caption(
@@ -153,6 +166,7 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
     )
     requested_bars = chart_window_options[chart_window_label]
     visible_bars = min(len(df_chart), requested_bars) if requested_bars else len(df_chart)
+    price_range = visible_candle_price_range(df_chart, visible_bars)
     if legacy_chart:
         chart_x_range = [len(df_chart) - visible_bars - 0.5, len(df_chart) - 0.5]
     else:
@@ -423,7 +437,7 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
         ),
         xaxis_rangeslider_visible=False,
         uirevision=(
-            f"chart-{selected_stock}-{selected_tf}-{chart_window_label}-"
+            f"chart-{selected_stock}-{selected_tf}-{chart_window_label}-{legacy_chart}-{date_strings[-1]}-"
             f"{','.join(selected_chart_indicators)}-{','.join(selected_chart_overlays)}"
         ),
         editrevision=int(st.session_state.get(f"shape_clear_revision_{auth_user['id']}_{selected_stock}_{selected_tf}", 0)),
@@ -432,7 +446,8 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
         dragmode='pan',
         showlegend=False,
         yaxis=dict(showgrid=True, gridcolor="rgba(128,128,128,0.2)", side="right", title="股價",
-                   spikemode="across", spikesnap="cursor"),
+                   spikemode="across", spikesnap="cursor",
+                   **({"range": price_range, "autorange": False} if price_range else {})),
         yaxis2=dict(showgrid=True, gridcolor="rgba(128,128,128,0.2)", side="right", title="成交量"),
         newshape=dict(
             line=dict(color=draw_color, width=draw_line_width),
