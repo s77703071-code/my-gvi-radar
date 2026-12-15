@@ -46,6 +46,7 @@ from .market_data import (
 )
 from .module_registry import RADAR, module_display_name
 from .radar_view import (
+    radar_action_is_current,
     render_radar,
 )
 from .rankings_view import (
@@ -85,24 +86,33 @@ def render_analysis(auth_user, selected_stock, selected_module, explanation_styl
         st.session_state["trader_watchlist_sync_needed"] = True
         st.session_state[notice_key] = f"已將 {ticker} 加入操盤手自訂觀察代碼。"
 
+    def _apply_stock_action(key_prefix, ticker, action, *args):
+        if key_prefix.startswith("stock_screen_selected:") and not radar_action_is_current(
+            st.session_state, key_prefix, ticker
+        ):
+            st.session_state["stock_screen_stale_action"] = True
+            return
+        action(ticker, *args)
+
     def _render_stock_actions(ticker, stock_name, key_prefix):
+        radar = key_prefix.startswith("stock_screen_selected:")
         st.caption(f"已選取：{stock_name}（{ticker}）。選擇要開啟的功能：")
         action_cols = st.columns(2)
         with action_cols[0]:
             st.button(
-                "🔍 使用個股即時診斷",
+                f"🔍 使用個股即時診斷（{ticker}）" if radar else "🔍 使用個股即時診斷",
                 key=f"{key_prefix}_diagnose",
-                on_click=_jump_to_stock_diagnosis,
-                args=(ticker,),
+                on_click=_apply_stock_action,
+                args=(key_prefix, ticker, _jump_to_stock_diagnosis),
                 use_container_width=True,
             )
         with action_cols[1]:
             notice_key = f"observer_action_notice_{key_prefix}"
             st.button(
-                "➕ 加入自訂觀察代碼",
+                f"➕ 加入自訂觀察代碼（{ticker}）" if radar else "➕ 加入自訂觀察代碼",
                 key=f"{key_prefix}_watch",
-                on_click=_queue_observer_ticker,
-                args=(ticker, notice_key),
+                on_click=_apply_stock_action,
+                args=(key_prefix, ticker, _queue_observer_ticker, notice_key),
                 use_container_width=True,
             )
         notice = st.session_state.pop(f"observer_action_notice_{key_prefix}", None)

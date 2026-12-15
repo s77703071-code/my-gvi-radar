@@ -189,12 +189,18 @@ def render_member_store(account):
     shown = state.pop("issued_code", None)
     if shown:
         st.code(shown, language=None)
+    admin = False
+    if feature_enabled("GVI_MEMBER_STORE_ADMIN"):
+        try:
+            admin = request_simulation_rpc(account, "gvi_can_publish_competition", {}) is True
+        except (ServiceReadError, RuntimeError):
+            # An unavailable optional admin check never grants management access
+            # or blocks the independently authorized member catalog.
+            pass
+    if admin and st.radio("商城工作區", ("會員商城", "管理商城"), horizontal=True) == "管理商城":
+        _manage_programs(account, state)
+        return
     try:
-        admin = (feature_enabled("GVI_MEMBER_STORE_ADMIN")
-                 and request_simulation_rpc(account, "gvi_can_publish_competition", {}) is True)
-        if admin and st.radio("商城工作區", ("會員商城","管理商城"), horizontal=True) == "管理商城":
-            _manage_programs(account, state)
-            return
         data = request_simulation_rpc(account, "gvi_member_store", {})
         if not isinstance(data, dict) or not isinstance(data.get("catalog"), list):
             raise ServiceReadError()
