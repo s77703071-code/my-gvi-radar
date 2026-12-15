@@ -4,6 +4,7 @@ from dataclasses import replace
 import pandas as pd
 import requests
 import sqlite3
+from time import monotonic
 import streamlit as st
 import yfinance as yf
 
@@ -180,10 +181,10 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
         render_taiwan_valuation_history(account)
 
         st.info(
-            "🧠 **三核心的市場心理讀法**\n\n"
-            "**價值（GVI）：**可能吸引重視公司獲利與帳面價值的投資者，但低估值不等於安全。\n\n"
-            "**趨勢（動能）：**接近近期高位可能吸引順勢買盤，也要留意追價過度與交易擁擠。\n\n"
-            "**現金流與估值（QARP）：**可能吸引重視現金創造力和價格合理性的投資者，仍要查證現金流是否持續、成長預估是否可靠。\n\n"
+            "🧠 三核心的市場心理讀法\n\n"
+            "價值（GVI）：可能吸引重視公司獲利與帳面價值的投資者，但低估值不等於安全。\n\n"
+            "趨勢（動能）：接近近期高位可能吸引順勢買盤，也要留意追價過度與交易擁擠。\n\n"
+            "現金流與估值（QARP）：可能吸引重視現金創造力和價格合理性的投資者，仍要查證現金流是否持續、成長預估是否可靠。\n\n"
             "條件分歧時先找出原因，不要只挑支持原有看法的指標；分數只表示本次條件比對，不是勝率或績效保證。"
         )
 
@@ -221,7 +222,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
         render_research_notes(account, "watch", {code: code for code in custom_scan_list})
         if duplicate_watch_codes:
             st.caption("重複代碼已自動略過：" + "、".join(dict.fromkeys(duplicate_watch_codes)))
-        st.caption(f"目前輸入 {len(custom_scan_list)} 檔；掃描結果會列出排名、股票代碼／名稱、股價、策略評分及已啟用指標明細。")
+        st.caption(f"自訂掃描使用已離開欄位的草稿，去重後 {len(custom_scan_list)} 檔；不等於雲端已儲存檔數。")
 
         coach_history = st.session_state.get("trader_backtest_history", [])
         if coach_history:
@@ -343,35 +344,33 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             captures.update((symbol,capture_radar(symbol,selected_tf,"待核對",chosen,(None,)*4,missing))
                             for symbol in symbols)
             st.session_state[RADAR_EVIDENCE_KEY] = (scope,captures)
+        budget = monotonic() + 45.0
+        progress = st.progress(0.0, text=f"準備掃描 {len(symbols)} 檔；正在讀取資料。")
         conn = sqlite3.connect(DB_FILE)
         try: df_db = pd.read_sql_query("SELECT * FROM market_data", conn)
         except Exception: df_db = pd.DataFrame()
         conn.close()
 
-        for t in symbols:
-            row_matches = df_db[df_db['ticker'] == t] if not df_db.empty else pd.DataFrame()
-            cached_row = {} if row_matches.empty else row_matches.iloc[0]
-            legacy = any(legacy_gvi_inputs(cached_row.get("bv_source"), cached_row.get("roe_source")))
-            if row_matches.empty or legacy or not is_cache_valid(cached_row.get("updated_at")):
-                signature_save_to_db(t, report_source_issue=lambda source, kind, symbol=t:
-                                     source_issues[symbol].append((source, kind)))
-
-        conn = sqlite3.connect(DB_FILE)
-        try:
-            df_db = pd.read_sql_query("SELECT * FROM market_data", conn)
-        except Exception:
-            df_db = pd.DataFrame()
-        finally:
-            conn.close()
-
         cached = ({str(row["ticker"]): row for _, row in df_db.iterrows()}
                   if not df_db.empty else {})
         raw_portfolio = []
 
-        for t in symbols:
+        budget_skipped = 0
+        for index, t in enumerate(symbols):
+            if monotonic() >= budget:
+                for pending in symbols[index:]:
+                    skipped[pending] = "掃描時間預算已到，尚未讀取"
+                budget_skipped = len(symbols) - index
+                break
+            progress.progress(index / len(symbols), text=f"掃描中：{index + 1}/{len(symbols)} · {t}")
             row = cached.get(t, {})
             report_issue = lambda source, kind, symbol=t: source_issues[symbol].append((source, kind))
             try:
+                legacy = any(legacy_gvi_inputs(row.get("bv_source"), row.get("roe_source")))
+                if len(row) == 0 or legacy or not is_cache_valid(row.get("updated_at")):
+                    refreshed = signature_save_to_db(t, report_source_issue=report_issue)
+                    if refreshed is not None:
+                        row = refreshed
                 ch_name = STOCK_NAME_MAP.get(t, t)
                 try:
                     if cfg.get("calendar_months"):
@@ -379,7 +378,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
                         if df_hist is None:
                             df_hist = pd.DataFrame(columns=["Close", "Low", "Volume"], index=pd.DatetimeIndex([]))
                     else:
-                        df_hist = yf.download(t, period=cfg["p"], interval=cfg["i"], progress=False)
+                        df_hist = yf.download(t, period=cfg["p"], interval=cfg["i"], progress=False, timeout=8)
                 except Exception as error:
                     kind = "逾時" if isinstance(error, (requests.exceptions.Timeout, TimeoutError)) else "讀取失敗"
                     report_issue("Yahoo Finance 歷史 K 棒", kind)
@@ -427,6 +426,13 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
                 skipped[t] = f"個股掃描{kind}"
                 report_issue("個股掃描", kind)
 
+        progress.empty()
+        partial = (
+            f"本次只完成部分掃描：{budget_skipped} 檔因時間預算未讀取。排名只代表本次已完成的資料。"
+            if budget_skipped else None
+        )
+        if partial:
+            st.warning(partial)
         df_raw = pd.DataFrame(raw_portfolio)
         qarp_summary = (qarp_scan_summary(df_raw, symbols, gvi=strat_gvi, momentum=strat_momentum)
                         if strat_qarp else None)
@@ -460,7 +466,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             result = pd.DataFrame(columns=['排名', '股票代碼', '股票名稱', '目前股價', '策略評分'])
         st.session_state["stock_screen_result"] = {
             "view": result.copy(), "title": title, "qarp": qarp_summary, "audit": audit, "generation": generation,
-            "criteria": (chosen, selected_tf), "owner": scope,
+            "criteria": (chosen, selected_tf), "owner": scope, "partial": partial,
             "custom_universe": tuple(symbols) if is_custom_mode else None,
         }
         render_stock_screen_results(result, title, qarp_summary, audit, generation)
@@ -495,6 +501,8 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             st.info("目前勾選條件、週期、觀察名單或帳號與上次掃描不同。請重新執行；不顯示舊結果或舊證據。")
         else:
             if not scan_triggered_this_run and has_saved_result:
+                if notice := saved_screen_result.get("partial"):
+                    st.warning(notice)
                 render_stock_screen_results(
                     saved_screen_result["view"], saved_screen_result.get("title", "選股策略篩選結果"),
                     saved_screen_result.get("qarp"), saved_screen_result.get("audit"),

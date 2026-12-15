@@ -1,11 +1,12 @@
 """Load and explicitly save an account's radar/workbench watchlist."""
 
+from hashlib import sha256
 import re
 
 import streamlit as st
 
 from .foundation import AccountScope, ServiceReadError, feature_enabled
-from .market_data import TRADER_WATCHLIST_DEFAULTS
+from .market_data import AUTO_TW_UNIVERSE, AUTO_US_UNIVERSE, STOCK_NAME_MAP, TRADER_WATCHLIST_DEFAULTS
 from .simulation_api import request_simulation_rpc
 
 _STATE = "trader_watchlist_cloud_state"
@@ -26,6 +27,19 @@ def normalize_codes(values):
             raise ValueError(f"第 {index} 格股票代碼格式錯誤。")
         result.append(code)
     return tuple(result)
+
+
+def unique_watchlist_codes(codes):
+    return tuple(dict.fromkeys(code for code in codes if code))
+
+
+def _watchlist_confirmation(state, codes):
+    previous = set(unique_watchlist_codes(state["saved"]))
+    proposed = unique_watchlist_codes(codes)
+    known_stock_codes = set(STOCK_NAME_MAP) | set(AUTO_TW_UNIVERSE) | set(AUTO_US_UNIVERSE)
+    unknown = tuple(code for code in proposed if code not in previous and code not in known_stock_codes)
+    clears = bool(previous and not proposed)
+    return unknown, clears
 
 
 def read_watchlist(account, *, rpc=request_simulation_rpc):
@@ -103,8 +117,32 @@ def render_watchlist_save(account, codes):
         st.button("重新載入雲端清單（會以雲端內容取代草稿）",
                   key="trader_watchlist_reload", on_click=_reload, args=(account,))
         return
-    if not st.button("儲存自選股到我的帳號", key="trader_watchlist_save",
-                     disabled=tuple(codes) == state["saved"]):
+    try:
+        codes = normalize_codes(codes)
+    except ValueError as error:
+        st.warning(f"草稿尚不能儲存：{error}")
+        return
+    draft_count = len(unique_watchlist_codes(codes))
+    saved_count = len(unique_watchlist_codes(state["saved"]))
+    if state["revision"] == 0:
+        st.caption(f"草稿可掃描 {draft_count} 檔（去重）｜尚未儲存雲端清單，初次登入預設 {saved_count} 檔。")
+    else:
+        st.caption(f"草稿可掃描 {draft_count} 檔（去重）｜雲端已儲存 {saved_count} 檔（去重）。")
+    unknown, clears = _watchlist_confirmation(state, codes)
+    confirmed = True
+    if unknown or clears:
+        # A confirmation applies to this exact revision, account and draft, not the next edit.
+        check_id = sha256(repr((state["owner"], state["revision"], codes)).encode()).hexdigest()[:20]
+        if unknown:
+            st.warning("不在內建名單，尚未核對是否可取得行情：" + "、".join(unknown))
+            confirm_label = "確認保留這些尚未核對的代碼"
+        else:
+            st.warning(f"儲存後會清空原有的 {saved_count} 檔雲端自選股。私人研究備註不會被刪除。")
+            confirm_label = "確認清空我的雲端自選股"
+        confirmed = st.checkbox(confirm_label, key=f"trader_watchlist_confirm_{check_id}")
+    can_save = codes != state["saved"] and confirmed
+    clicked = st.button("儲存自選股到我的帳號", key="trader_watchlist_save", disabled=not can_save)
+    if not clicked or not can_save:
         return
     try:
         saved = save_watchlist(account, codes, state["revision"])

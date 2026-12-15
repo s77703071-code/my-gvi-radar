@@ -33,3 +33,63 @@ class WatchlistContract(TestCase):
         for codes in ([""] * 11, ["ABC,MSFT"] + [""] * 11, ["^" + "A" * 24] + [""] * 11):
             with self.subTest(codes=codes), self.assertRaises(ValueError):
                 normalize_codes(codes)
+
+
+_WATCHLIST_UI = '''
+from unittest.mock import patch
+import streamlit as st
+from zhengxu import account_watchlist as watch
+from zhengxu.foundation import AccountScope
+
+account = {"id": 1, "supabase_user_id": "00000000-0000-0000-0000-000000000001"}
+st.session_state.setdefault("trader_watchlist_cloud_state", {
+    "owner": AccountScope.from_session(account), "revision": 3,
+    "saved": ("2330.TW",) + ("",) * 11, "notice": "",
+})
+st.session_state.setdefault("test_draft", ["2330.TW"] + [""] * 11)
+st.session_state.setdefault("test_saves", [])
+def save(account, codes, rev):
+    st.session_state["test_saves"].append((tuple(codes),rev))
+    return rev + 1, tuple(codes)
+with patch.object(watch, "feature_enabled", return_value=True), patch.object(watch, "save_watchlist", save):
+    watch.render_watchlist_save(account, st.session_state["test_draft"])
+'''
+
+
+class WatchlistConfirmationTest(TestCase):
+    def test_unknown_confirm_is_tied_to_exact_draft_and_counts_deduplicate(self):
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_string(_WATCHLIST_UI).run()
+        app.session_state["test_draft"] = ["2330.TW", "ABCD", "ABCD"] + [""] * 9
+        app.run()
+        self.assertTrue(app.button(key="trader_watchlist_save").disabled)
+        self.assertTrue(any("ABCD" in item.value for item in app.warning))
+        self.assertTrue(any("草稿可掃描 2 檔" in item.value and "雲端已儲存 1 檔" in item.value for item in app.caption))
+        app.checkbox[0].check().run()
+        self.assertFalse(app.button(key="trader_watchlist_save").disabled)
+
+        app.session_state["test_draft"] = ["2330.TW", "9999.TW"] + [""] * 10
+        app.run()
+        self.assertTrue(app.button(key="trader_watchlist_save").disabled)
+        self.assertEqual(app.session_state["test_saves"], [])
+        self.assertTrue(any("9999.TW" in item.value for item in app.warning))
+        app.checkbox[0].check().run()
+        app.button(key="trader_watchlist_save").click().run()
+        self.assertEqual(len(app.session_state["test_saves"]), 1)
+
+    def test_full_clear_needs_own_confirmation_and_updates_saved_count(self):
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_string(_WATCHLIST_UI).run()
+        app.session_state["test_draft"] = [""] * 12
+        app.run()
+        self.assertTrue(app.button(key="trader_watchlist_save").disabled)
+        self.assertIn("確認清空", app.checkbox[0].label)
+        self.assertEqual(app.session_state["test_saves"], [])
+        app.checkbox[0].check().run()
+        app.button(key="trader_watchlist_save").click().run()
+        self.assertEqual(app.session_state["test_saves"], [(("",) * 12, 3)])
+        app.run()
+        self.assertFalse(app.checkbox)
+        self.assertTrue(any("雲端已儲存 0 檔" in item.value for item in app.caption))

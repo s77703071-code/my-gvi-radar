@@ -7,6 +7,7 @@ from .dividend import (
     _finite_number,
 )
 from .futures_positions import render_taifex_positions
+from .result_layout import display_iso_date
 from .market_data import (
     TDCC_DISTRIBUTION_URL,
     _normalize_chip_trade_date,
@@ -90,7 +91,7 @@ def render_chip_flow(auth_user, df_chart, selected_stock, selected_tf):
                     "占已發行股數（%）": net_pct,
                 })
             st.markdown("#### 🏦 三大法人當日明細")
-            st.caption(f"資料日期：{institutional_trade.get('日期', '未提供')}；不同法人分開列示，缺漏資料保留空白。")
+            st.caption(f"資料日期：{display_iso_date(institutional_trade.get('日期'))}；不同法人分開列示，缺漏資料保留空白。")
             st.dataframe(pd.DataFrame(investor_rows), hide_index=True, use_container_width=True)
 
         st.markdown("#### 📚 法人累積觀察（本系統開始記錄後）")
@@ -113,7 +114,7 @@ def render_chip_flow(auth_user, df_chart, selected_stock, selected_tf):
                         st.metric(label, f"{total_net:+,.0f} 股", delta_color="off")
                         pct_text = f"（約 {share_pct:+.4f}% 已發行股數）" if share_pct is not None else ""
                         st.caption(
-                            f"觀察區間：{sample.iloc[-1]['trade_date']} 至 {sample.iloc[0]['trade_date']}{pct_text}。"
+                            f"觀察區間：{display_iso_date(sample.iloc[-1]['trade_date'])} 至 {display_iso_date(sample.iloc[0]['trade_date'])}{pct_text}。"
                             "這是法人買賣超加總，不等於法人持股增減。"
                         )
                     else:

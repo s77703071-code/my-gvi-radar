@@ -68,15 +68,26 @@ async function run() {
         {status:'saved',revision:1});
       assert.deepEqual(await value(nsave('B only')), {saved:true});
     });
+    const snapshot = async () => (await db.query(`
+      select (select jsonb_agg(to_jsonb(w) order by user_id) from public.gvi_account_watchlists w) as watchlists,
+             (select jsonb_agg(to_jsonb(n) order by user_id,kind,item) from public.gvi_account_research_notes n) as notes
+    `)).rows[0];
+    const before = await snapshot();
+    assert.equal(before.watchlists.length, 2);
+    assert.equal(before.notes.length, 2);
     await apply('account_watchlist_pause');
+    assert.deepEqual(await snapshot(),before);
     await runAs('authenticated', A, async () => {
       await assert.rejects(() => value(wread), {code:'42501'});
+      await assert.rejects(() => value('gvi_portfolio_api.gvi_save_account_watchlist(' + watchlist('2207.TW') + ',1)'), {code:'42501'});
       assert.equal((await value(nread)).note,'A only');
     });
     await apply('account_watchlist_enable');
     await apply('account_research_notes_pause');
+    assert.deepEqual(await snapshot(),before);
     await runAs('authenticated', B, async () => {
       await assert.rejects(() => value(nread), {code:'42501'});
+      await assert.rejects(() => value(nsave('blocked')), {code:'42501'});
       assert.equal((await value(wread)).codes[0],'3293.TWO');
     });
     await apply('account_research_notes_enable');
@@ -87,7 +98,8 @@ async function run() {
         assert.equal((await value(nread)).target,100);
       });
     }
-    console.log('PASS: four scoped RPCs; deny anonymous/service roles; A/B isolation; stale revision; independent pauses preserve data.');
+    assert.deepEqual(await snapshot(),before);
+    console.log('PASS: full records unchanged; paused writes blocked; four scoped RPCs; deny anonymous/service roles; A/B isolation; stale revision; independent pauses preserve data.');
   } finally {
     await db.close();
   }

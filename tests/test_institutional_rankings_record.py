@@ -53,9 +53,11 @@ render_analysis({"id": owner}, "2603.TW", "📊 當日全市場三大法人佔�
                 save.assert_not_called()
                 app.run()
                 assert fetch.call_count == 1
+                self.assertEqual(app.button(key="record_inst_top10").label, "記錄觀察（2026-12-15）")
                 app.button(key="record_inst_top10").click().run()
                 assert not app.exception
                 save.assert_called_once()
+                self.assertTrue(any("2026-12-15 已有觀察紀錄" in item.value for item in app.success))
                 assert snapshot_count() == 1
                 saved_bytes = db.read_bytes()
                 app.run()
