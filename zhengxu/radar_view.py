@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 import pandas as pd
+import requests
 import sqlite3
 import streamlit as st
 import yfinance as yf
@@ -21,6 +22,8 @@ from .radar_scan import evaluate_radar_scan
 from .radars import (
     filter_radar_matches,
     qarp_scan_summary,
+    radar_scan_audit,
+    RADAR_SCORE_METHOD,
     rank_radar_matches,
 )
 
@@ -91,6 +94,36 @@ def _render_scan_evidence(scope):
         st.caption(evidence.evidence_text())
         st.button("接續至研究工作流",key="workbench_radar_handoff_button",
                   on_click=_open_workflow_from_radar,args=(scope,evidence))
+
+
+def _render_scan_audit(audit):
+    counts, records = audit["counts"], audit["records"]
+    timed_out = [symbol for symbol, row in records.items() if row["timed_out"]]
+    skipped_timeouts = [symbol for symbol in timed_out if records[symbol]["status"] == "未完成掃描"]
+    st.caption(
+        f"掃描母體（去重） {audit['total']} 檔｜通過 {counts['通過']} 檔｜"
+        f"未達門檻 {counts['未達門檻']} 檔｜資料不足 {counts['資料不足']} 檔｜"
+        f"未完成掃描 {counts['未完成掃描']} 檔（逾時跳過 {len(skipped_timeouts)} 檔）。"
+    )
+    if timed_out:
+        st.caption("觀察到來源逾時：" + "、".join(timed_out) + "。如有其他可用來源，標的仍可繼續判讀。")
+    with st.expander("查看淘汰原因、資料缺口及來源警示"):
+        st.dataframe([
+            {"代碼": symbol, "狀態": row["status"], "原因": row["reason"],
+             "來源警示": "；".join(row["warnings"])}
+            for symbol, row in records.items()
+        ], width="stretch", hide_index=True)
+    with st.expander("雷達評分方法與個股子分數"):
+        st.caption(RADAR_SCORE_METHOD)
+        if records:
+            symbol = st.selectbox("查看這檔的門檻及子分數", tuple(records),
+                                  key="radar_scan_audit_symbol")
+            item = records[symbol]
+            st.write(f"{symbol}｜{item['status']}：{item['reason']}")
+            if item["total_score"] is not None:
+                st.caption(f"策略評分：{item['total_score']:.1f} 分")
+            if item["details"]:
+                st.dataframe(item["details"], width="stretch", hide_index=True)
 
 
 def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
@@ -228,8 +261,10 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
         else:
             st.caption("技術指標回測完成後，條件勝率與報酬建議會出現在此處；紀錄保留於目前工作階段。")
 
-    def render_stock_screen_results(result_view, title, qarp_summary=None):
+    def render_stock_screen_results(result_view, title, qarp_summary=None, audit=None):
         st.markdown(f"#### {title}（依已啟用研究條件排名，最多 20 檔）")
+        if audit is not None:
+            _render_scan_audit(audit)
         if qarp_summary is not None:
             st.caption(
                 f"QARP 可用資料：{qarp_summary['complete']}／{qarp_summary['total']} 檔；"
@@ -245,6 +280,8 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
         if result_view.empty:
             if qarp_summary is not None and (qarp_summary["missing"] or qarp_summary["other_gates_missing"]):
                 st.info("目前可判讀的資料沒有符合標的；有資料缺口，不代表整個掃描母體皆未達門檻。")
+            elif audit is not None and any(audit["counts"][status] for status in ("資料不足", "未完成掃描")):
+                st.info("目前可判讀的資料沒有符合標的；掃描有缺件，不代表整個母體皆未達門檻。")
             else:
                 st.info("本次無符合標的。沒有放寬已選門檻。")
             if qarp_summary is not None and qarp_summary["near"]:
@@ -256,6 +293,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
         else:
             st.caption("GVI、動能、自由現金流與成長估值是研究用估算；策略評分只表示本次股票池中的相對排序，不是勝率或預期報酬。股票池或勾選條件改變時會重新排名，不宜跨次比較。GVI 假設目前 ROE 未來五年不變，尚未證明能穩定改善績效。價格接近高位可能吸引順勢買盤，也可能增加追價風險；價量動能不是實際籌碼或法人資料。")
         st.caption("點選明細表中的股票列，再選擇個股即時診斷或加入操盤手自訂觀察代碼。")
+        st.caption("價量動能為成交量加權估算（−6 至 +6 分，非股價漲跌幅）。連續根數比較相鄰 K 棒的分數；正分也可能連續下降。")
         if "風險狀態" in result_view:
             st.caption("共用風險關卡顯示查核原因與來源。原有篩選與排名依勾選的雷達條件計算。")
         table_event = st.dataframe(
@@ -287,21 +325,25 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
         if not any((strat_gvi, strat_momentum, strat_qarp)):
             st.info("請至少開啟一項研究條件，再執行掃描。")
             return
+        chosen = (strat_gvi, strat_momentum, strat_qarp)
+        symbols = list(dict.fromkeys(filter_list))
+        source_issues = {t: [] for t in symbols}
+        skipped = {}
         if scope is not None:
-            chosen = (strat_gvi,strat_momentum,strat_qarp)
             missing = (RiskFinding("資料不足","原掃描未取得完整記錄。","三核心策略雷達"),)
             captures.update((symbol,capture_radar(symbol,selected_tf,"待核對",chosen,(None,)*4,missing))
-                            for symbol in filter_list)
+                            for symbol in symbols)
             st.session_state[RADAR_EVIDENCE_KEY] = (scope,captures)
         conn = sqlite3.connect(DB_FILE)
         try: df_db = pd.read_sql_query("SELECT * FROM market_data", conn)
         except Exception: df_db = pd.DataFrame()
         conn.close()
 
-        for t in filter_list:
+        for t in symbols:
             row_matches = df_db[df_db['ticker'] == t] if not df_db.empty else pd.DataFrame()
             if row_matches.empty or not is_cache_valid(row_matches.iloc[0].get('updated_at')):
-                signature_save_to_db(t)
+                signature_save_to_db(t, report_source_issue=lambda source, kind, symbol=t:
+                                     source_issues[symbol].append((source, kind)))
 
         conn = sqlite3.connect(DB_FILE)
         try:
@@ -313,15 +355,11 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
 
         cached = ({str(row["ticker"]): row for _, row in df_db.iterrows()}
                   if not df_db.empty else {})
-        symbols = list(dict.fromkeys(filter_list))
         raw_portfolio = []
 
         for t in symbols:
-            row = cached.get(t)
-            if row is None:
-                if not strat_qarp:
-                    continue
-                row = {}
+            row = cached.get(t, {})
+            report_issue = lambda source, kind, symbol=t: source_issues[symbol].append((source, kind))
             try:
                 ch_name = STOCK_NAME_MAP.get(t, t)
                 try:
@@ -331,20 +369,22 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
                             df_hist = pd.DataFrame(columns=["Close", "Low", "Volume"], index=pd.DatetimeIndex([]))
                     else:
                         df_hist = yf.download(t, period=cfg["p"], interval=cfg["i"], progress=False)
-                except Exception:
-                    if not strat_qarp:
-                        raise
+                except Exception as error:
+                    kind = "逾時" if isinstance(error, (requests.exceptions.Timeout, TimeoutError)) else "讀取失敗"
+                    report_issue("Yahoo Finance 歷史 K 棒", kind)
                     df_hist = pd.DataFrame(columns=["Close", "Low", "Volume"], index=pd.DatetimeIndex([]))
-                observation = evaluate_radar_scan(
-                    t, selected_tf, df_hist, row, yf.Ticker(t), (strat_gvi,strat_momentum,strat_qarp),
-                )
+                if df_hist is None or df_hist.empty:
+                    if not any(source == "Yahoo Finance 歷史 K 棒" for source, _ in source_issues[t]):
+                        report_issue("Yahoo Finance 歷史 K 棒", "來源未提供資料")
+                    df_hist = pd.DataFrame(columns=["Close", "Low", "Volume"], index=pd.DatetimeIndex([]))
+                observation = evaluate_radar_scan(t, selected_tf, df_hist, row, yf.Ticker(t), chosen,
+                                                  report_source_issue=report_issue)
                 gvi_live,momentum_value,fcf_yield,peg_val = observation.evidence.values
                 risk_findings = observation.evidence.findings
                 try:
                     _, chip_status_text, _ = calculate_chip_and_backtest(t, observation.history, selected_tf)
                 except Exception:
-                    if not strat_qarp:
-                        raise
+                    report_issue("價量動能分數", "未取得可計算的欄位")
                     chip_status_text = "資料不足"
                 if scope is not None:
                     captures[t] = observation.evidence
@@ -360,7 +400,8 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
                     '自由現金流收益': fcf_yield,
                     '本益成長比(PEG)': peg_val,
                     'QARP 資料說明': observation.sources['qarp'],
-                    '⚡ 價量動能估算': chip_status_text,
+                    'GVI 資料說明': observation.sources['gvi'],
+                    '價量動能分數／變化': chip_status_text,
                     '風險狀態': risk_status(risk_findings),
                     '風險原因': "；".join(finding.reason for finding in risk_findings),
                     '查核來源': "；".join(dict.fromkeys(finding.source for finding in risk_findings)),
@@ -368,22 +409,20 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
                     'mo_raw': momentum_value,
                     'fcf_raw': fcf_yield
                 })
-            except Exception as e_item:
-                st.sidebar.caption(f"標的跳過 [{t}]: {e_item}")
+            except Exception as error:
+                kind = "逾時" if isinstance(error, (requests.exceptions.Timeout, TimeoutError)) else "計算或讀取失敗"
+                skipped[t] = f"個股掃描{kind}"
+                report_issue("個股掃描", kind)
 
-        df_res = pd.DataFrame(raw_portfolio)
-        qarp_summary = (qarp_scan_summary(df_res, symbols, gvi=strat_gvi, momentum=strat_momentum)
+        df_raw = pd.DataFrame(raw_portfolio)
+        qarp_summary = (qarp_scan_summary(df_raw, symbols, gvi=strat_gvi, momentum=strat_momentum)
                         if strat_qarp else None)
-        if raw_portfolio:
-            df_res = filter_radar_matches(df_res, strat_gvi, strat_momentum, strat_qarp)
+        df_matched = (filter_radar_matches(df_raw, *chosen) if not df_raw.empty else df_raw)
+        df_ranked = (rank_radar_matches(df_matched, *chosen) if not df_matched.empty else df_matched)
+        audit = radar_scan_audit(df_raw, symbols, df_ranked, chosen, skipped=skipped, issues=source_issues)
 
-            if df_res.empty:
-                empty_view = pd.DataFrame(columns=['排名', '股票代碼', '股票名稱', '目前股價', '策略評分'])
-                st.session_state["stock_screen_result"] = {"view": empty_view, "title": title, "qarp": qarp_summary}
-                render_stock_screen_results(empty_view, title, qarp_summary)
-                return
-
-            df_res = rank_radar_matches(df_res, strat_gvi, strat_momentum, strat_qarp)
+        if not df_ranked.empty:
+            df_res = df_ranked
             df_res = df_res.sort_values(by='綜合分數', ascending=False).head(20).reset_index(drop=True)
 
             df_res['排名'] = [f"第 {i+1} 名" for i in range(len(df_res))]
@@ -401,20 +440,15 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             if strat_qarp: cols.extend(['自由現金流收益率', '本益成長比(PEG)', 'QARP 資料說明'])
             if not strat_gvi and not strat_momentum and not strat_qarp:
                 cols.extend(['GVI價值指標', '動能(創高距離)', '自由現金流收益率', '本益成長比(PEG)'])
-            cols.extend(('⚡ 價量動能估算', '風險狀態', '風險原因', '查核來源'))
+            cols.extend(('價量動能分數／變化', '風險狀態', '風險原因', '查核來源'))
 
-            df_final_view = df_res[cols]
-            st.session_state["stock_screen_result"] = {
-                "view": df_final_view.copy(),
-                "title": title,
-                "qarp": qarp_summary,
-            }
-            render_stock_screen_results(df_final_view, title, qarp_summary)
-        elif qarp_summary is not None:
-            st.session_state["stock_screen_result"] = {"view": df_res, "title": title, "qarp": qarp_summary}
-            render_stock_screen_results(df_res, title, qarp_summary)
+            result = df_res[cols]
         else:
-            st.info("沒有取得可計算的股票資料，無法判定是否有符合標的。")
+            result = pd.DataFrame(columns=['排名', '股票代碼', '股票名稱', '目前股價', '策略評分'])
+        st.session_state["stock_screen_result"] = {
+            "view": result.copy(), "title": title, "qarp": qarp_summary, "audit": audit,
+        }
+        render_stock_screen_results(result, title, qarp_summary, audit)
 
     scan_triggered_this_run = False
     with scan_tab:
@@ -434,5 +468,5 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
         if not scan_triggered_this_run:
             saved_screen_result = st.session_state.get("stock_screen_result")
             if isinstance(saved_screen_result, dict) and isinstance(saved_screen_result.get("view"), pd.DataFrame):
-                render_stock_screen_results(saved_screen_result["view"], saved_screen_result.get("title", "選股策略篩選結果"), saved_screen_result.get("qarp"))
+                render_stock_screen_results(saved_screen_result["view"], saved_screen_result.get("title", "選股策略篩選結果"), saved_screen_result.get("qarp"), saved_screen_result.get("audit"))
         _render_scan_evidence(scope)

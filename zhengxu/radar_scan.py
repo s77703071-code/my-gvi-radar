@@ -29,14 +29,18 @@ def scan_radar_symbol(symbol, timeframe, history, company, chosen, *, now=None):
     return evaluate_radar_scan(symbol,timeframe,history,market,company,chosen,info=info,now=now)
 
 
-def _company_info(company):
+def _company_info(company, report_source_issue=None):
     try:
         return company.info or {}
-    except Exception:
+    except Exception as error:
+        if report_source_issue is not None:
+            import requests
+            is_timeout = isinstance(error, (requests.exceptions.Timeout, TimeoutError))
+            report_source_issue("Yahoo Finance 公司資料", "逾時" if is_timeout else "讀取失敗")
         return {}
 
 
-def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, info=None, now=None):
+def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, info=None, now=None, report_source_issue=None):
     if not isinstance(history.index, pd.DatetimeIndex) or history.empty:
         history = pd.DataFrame(columns=["Close","Volume"], index=pd.DatetimeIndex([]))
     if isinstance(history.columns, pd.MultiIndex):
@@ -47,7 +51,7 @@ def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, inf
     closes = pd.to_numeric(bars["Close"], errors="coerce").dropna()
     known_price = _finite_number(closes.iloc[-1] if not closes.empty else row.get("close"))
     price = known_price if known_price is not None and known_price > 0 else None
-    info = _company_info(company) if info is None else info
+    info = _company_info(company, report_source_issue) if info is None else info
     book = _finite_number(row.get("book_value"))
     if book is None:
         book = _finite_number(info.get("bookValue"))
@@ -78,6 +82,10 @@ def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, inf
     return RadarScan(bars,price,price_basis,evidence,{
         "book_value": row.get("bv_source") if isinstance(row.get("bv_source"), str) else "",
         "roe": roe_source if isinstance(roe_source, str) else "",
+        "gvi": "、".join(label for label, missing in (
+            ("缺有效股價", price is None), ("缺正值每股淨值", book is None or book <= 0),
+            ("缺有效 ROE", roe is None),
+        ) if missing),
         "free_cash_flow": fcf_source,
         "peg": qarp.peg.detail(),
         "qarp": qarp.screening_detail(),

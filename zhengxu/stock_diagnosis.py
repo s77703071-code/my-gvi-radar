@@ -550,7 +550,8 @@ def render_stock_diagnosis(
                         grid_advice_metrics, is_tw_stock,
                     )
 
-                st.info(f"🔮 【{c_name}】{selected_tf} 價量動能估算：{chip_status_text}")
+                st.info(f"🔮 【{c_name}】{selected_tf} 價量動能分數與變化：{chip_status_text}")
+                st.caption("分數為成交量加權的價格動能估算（−6 至 +6 分，非股價漲跌幅）；連續根數比較相鄰 K 棒的分數，正分也可能連續下降。")
 
                 report_scope = f"{auth_user['id']}:{selected_stock}"
                 report_key = f"account_ai_report:{report_scope}"
@@ -672,7 +673,7 @@ def render_stock_diagnosis(
                                         f"成長價值研究分數={gvi_str}；股東權益報酬率={roe_str}；股價淨值比={pb_str}；"
                                         f"目前研究比對分數最高的單項條件={score_summary}；"
                                         f"動能比值區間={momentum_window_text}；"
-                                        f"價量動能估算={chip_status_text}；研究採用價格={price_summary}；最近收盤變化={change_summary}\n"
+                                        f"價量動能分數與變化（非漲跌幅）={chip_status_text}；研究採用價格={price_summary}；最近收盤變化={change_summary}\n"
                                         f"三核心白話心理解讀：\n{market_psychology_brief}"
                                     )
                                     if broker_branch_ai_context:

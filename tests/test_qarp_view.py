@@ -45,6 +45,11 @@ class QarpViewTest(TestCase):
             self.assertTrue(any("接近 QARP 門檻（仍未入選）" in w.value for w in run.caption))
             near = next(w.value for w in run.dataframe if "距 2.5% 尚差" in w.value.columns)
             self.assertEqual(near["股票代碼"].tolist(), ["2603.TW"])
-            missing = next(w.value for w in run.dataframe if "原因" in w.value.columns)
+            missing = next(w.value for w in run.dataframe if "原因" in w.value.columns and "股票代碼" in w.value.columns)
             self.assertEqual(missing["股票代碼"].tolist(), ["2207.TW"])
             self.assertIn("trailingPE", missing.iloc[0]["原因"])
+            self.assertTrue(any("掃描母體（去重） 2 檔" in w.value for w in run.caption))
+            audit = next(w.value for w in run.dataframe if "來源警示" in w.value.columns)
+            self.assertEqual(dict(zip(audit["代碼"], audit["狀態"])), {
+                "2603.TW": "未達門檻", "2207.TW": "資料不足",
+            })
