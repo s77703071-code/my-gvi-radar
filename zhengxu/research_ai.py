@@ -8,6 +8,7 @@ import re
 import smtplib
 import ssl
 import time
+from urllib.parse import urlsplit
 
 from .stock_news import capture_stock_news, news_prompt
 
@@ -219,13 +220,28 @@ def get_gmail_secret_values(secret_store):
 def report_text_to_email_html(report_text):
     """Render safe, readable HTML email and highlight the report's pen-note lines."""
     def inline_markup(value):
-        safe = html.escape(str(value), quote=True)
-        safe = re.sub(
-            r"\[([^\]]+)\]\((https://[^)\s]+)\)",
-            r'<a href="\2" style="color:#1D4ED8;text-decoration:underline;">\1</a>',
-            safe,
-        )
-        return re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", safe)
+        text = str(value)
+        parts, start = [], 0
+        pattern = r"\[([^\]]+)\]\((https://[^)\s]+)\)|\*\*(.+?)\*\*"
+        for match in re.finditer(pattern, text):
+            parts.append(html.escape(text[start:match.start()], quote=True))
+            label, target, bold = match.groups()
+            item = html.escape(match[0], quote=True)
+            if bold is not None:
+                item = f"<strong>{html.escape(bold, quote=True)}</strong>"
+            else:
+                try:
+                    uri = urlsplit(target)
+                    if uri.scheme == "https" and uri.hostname and not uri.username and not uri.password:
+                        href = html.escape(target, quote=True)
+                        title = html.escape(label, quote=True)
+                        item = f'<a href="{href}" style="color:#1D4ED8;text-decoration:underline;">{title}</a>'
+                except ValueError:
+                    pass
+            parts.append(item)
+            start = match.end()
+        parts.append(html.escape(text[start:], quote=True))
+        return "".join(parts)
 
     def split_table_row(line):
         return [cell.strip() for cell in line.strip().strip("|").split("|")]

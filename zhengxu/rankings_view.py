@@ -9,6 +9,8 @@ from .result_layout import (
     display_iso_date, with_display_dates,
 )
 
+from .rankings_quote_context import LARGE_DAILY_TURNOVER_PERCENT, render_ranking_quote_context
+
 from .market_data import (
     STOCK_NAME_MAP,
     build_institutional_rankings,
@@ -33,6 +35,10 @@ def render_rankings(_render_stock_actions, account):
 
     st.markdown("#### 當日全市場三大法人佔股本比 Top 10")
     st.caption("表格的百分比把法人當日買進、賣出或淨流向，換成相對公司已發行股數的規模，並非法人持股比例。正值代表買進多於賣出，負值代表賣出多於買進。榜單列出淨買超較高、淨賣超較高，以及買進或賣出較活躍的前 10 檔；上市與上櫃採各自官方最新資料日。選取股票後，可即時診斷或加入自訂觀察代碼。")
+    st.caption(
+        f"法人及股本來源：TWSE、TPEx。★ 表示股數佔股本絕對值達 {LARGE_DAILY_TURNOVER_PERCENT:g}%，"
+        "屬於需查證的大幅度單日流量，並非持股變化。可另查同日價格與成交量。"
+    )
     st.info("🧠 **市場心理重點：**榜單名次容易讓人把「排前面」誤認成「比較會漲」。單日交易規模不代表持倉變化或未來方向；先看資料日期，再觀察是否連續出現，以及價格有沒有同步反應。")
     st.caption("載入與篩選只讀取資料，不會寫入追蹤紀錄。按「記錄觀察」才會保存本站共用的公開市場快照，不包含個人持倉或帳號資料。")
     if st.button("📊 載入全市場法人 Top 10", key='load_inst_top10'):
@@ -90,7 +96,8 @@ def render_rankings(_render_stock_actions, account):
                             show = ranked[['股票代碼', '股票名稱', '市場', '資料日期', column]].rename(columns={column:'佔股本比(%)'})
                             show_display = with_display_dates(show, ("資料日期",))
                             show_display['佔股本比(%)'] = show_display['佔股本比(%)'].map(
-                                lambda value: f"{value:+.4f}%" if pd.notna(value) else "—"
+                                lambda value: (f"{value:+.4f}%" + (" ★" if abs(value) >= LARGE_DAILY_TURNOVER_PERCENT else ""))
+                                if pd.notna(value) else "—"
                             )
                             st.markdown(f"**{title} Top 10**")
                             if layout == COMPACT_RESULTS:
@@ -109,6 +116,9 @@ def render_rankings(_render_stock_actions, account):
                                 ticker_suffix = ".TWO" if str(chosen["市場"]) == "上櫃" else ".TW"
                                 selected_ticker = f"{chosen['股票代碼']}{ticker_suffix}"
                                 action_key = f"inst_action_{investor}_{index}"
+                                if st.toggle("查同日價格與成交量",
+                                             key=f"inst_quote_{investor}_{index}:{generation}:{selected_ticker}"):
+                                    render_ranking_quote_context(selected_ticker, chosen)
                                 _render_stock_actions(selected_ticker, str(chosen["股票名稱"]), action_key)
                     with streak_tab:
                         st.markdown("#### 🔁 連續出現在 Top 10 的個股")

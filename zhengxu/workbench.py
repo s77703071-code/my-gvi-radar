@@ -77,7 +77,8 @@ def _logout_account():
             "institutional_top10_view",
         ) or key.startswith((
             "port_", "portfolio_", "grid_", "dual_grid_", "module_access_", "platform_access_", "login_", "register_", "recovery_",
-            "password_reset_", "reset_", "finmind_user_token_",
+            "password_reset_", "reset_", "supabase_reset_", "finmind_user_token_",
+            "inst_top10_", "inst_card_", "inst_streak_", "inst_quote_",
             "finmind_token_ack_", "finmind_shared_ack_", "branch_data_source_", "broker_branch_ai_",
             "chip_branch_csv_last_",
             "account_ai_report:", "account_ai_report_draft:", "account_ai_report_retry:",

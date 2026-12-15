@@ -24,11 +24,10 @@ from .storage import (
 )
 
 
-def _password_digest(password, salt_hex):
-    # Retained for the legacy in-app email-binding challenge flow only.
-    # Account passwords are verified exclusively by Supabase Auth.
+def _email_challenge_digest(code, salt_hex):
+    # Protects one-time email challenges only, never an account password.
     return hashlib.pbkdf2_hmac(
-        "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), 310_000
+        "sha256", code.encode("utf-8"), bytes.fromhex(salt_hex), 310_000
     ).hex()
 
 
@@ -100,8 +99,8 @@ def _ensure_local_account(auth_user):
         "drawdown_limit_pct": 15.0, "minimum_cash_twd": 0.0,
     }
     salt = os.urandom(16).hex()
-    # This random digest is never used for authentication. Supabase Auth verifies passwords.
-    placeholder_hash = _password_digest(secrets.token_urlsafe(32), salt)
+    # Legacy NOT NULL schema: random compatibility placeholder; never verified.
+    placeholder_hash = secrets.token_hex(32)
     with sqlite3.connect(DB_FILE, timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute("SELECT id FROM app_users WHERE id=?", (user_id,)).fetchone()
@@ -142,6 +141,49 @@ def _register_account(username, password, email):
     return user_id
 
 
+def _auth_expiry(result, requested_at):
+    expires_at = result.get("expires_at")
+    expires_in = result.get("expires_in")
+    if type(expires_at) is not int or expires_at <= 0:
+        return requested_at + expires_in if type(expires_in) is int and expires_in > 0 else None
+    return expires_at
+
+
+def _refresh_account_session(account, *, request=None, clock=None):
+    """Rotate an expiring session using Supabase, without persisting refresh credentials."""
+    request = _supabase_auth_request if request is None else request
+    clock = time.time if clock is None else clock
+    now = clock()
+    expires_at = account.get("access_expires_at")
+    if expires_at is None or expires_at > now + 90:
+        return account
+    refresh_token = account.get("refresh_token")
+    owner = cloud_identifier(account.get("supabase_user_id"))
+    if not owner or not isinstance(refresh_token, str) or not refresh_token.strip():
+        return account if expires_at > now else None
+    retry_after = account.get("_refresh_retry_after", 0)
+    if retry_after > now:
+        return account if expires_at > now else None
+    try:
+        result = request("token?grant_type=refresh_token", {"refresh_token": refresh_token})
+    except ValueError:
+        return None
+    except (RuntimeError, requests.RequestException):
+        return {**account, "_refresh_retry_after": clock() + 20} if expires_at > clock() else None
+    if not isinstance(result, dict) or not isinstance(result.get("user"), dict):
+        return None
+    new_expiry = _auth_expiry(result, now)
+    access_token, next_refresh = result.get("access_token"), result.get("refresh_token")
+    if (cloud_identifier(result["user"].get("id")) != owner
+            or new_expiry is None or new_expiry <= max(clock(), expires_at)
+            or not all(isinstance(token, str) and token.strip() for token in (access_token, next_refresh))):
+        return None
+    updated = {**account, "access_token": access_token,
+               "refresh_token": next_refresh, "access_expires_at": new_expiry}
+    updated.pop("_refresh_retry_after", None)
+    return updated
+
+
 def _verify_account(email, password):
     """Authenticate with Supabase; login identifier is the registered email address."""
     requested_at = time.time()
@@ -154,10 +196,7 @@ def _verify_account(email, password):
     auth_user = result.get("user") or {}
     if not auth_user.get("id"):
         return None
-    expires_at = result.get("expires_at")
-    expires_in = result.get("expires_in")
-    if type(expires_at) is not int or expires_at <= 0:
-        expires_at = requested_at + expires_in if type(expires_in) is int and expires_in > 0 else None
+    expires_at = _auth_expiry(result, requested_at)
     if expires_at is not None and expires_at <= time.time():
         return None
     try:
@@ -170,6 +209,7 @@ def _verify_account(email, password):
         "email": user_email,
         "supabase_user_id": str(auth_user["id"]),
         "access_token": result.get("access_token", ""),
+        "refresh_token": result.get("refresh_token", ""),
         "access_expires_at": expires_at,
         "display_name": _profile_display_name(auth_user),
     }
@@ -308,7 +348,7 @@ def _request_account_code(user_id, purpose, email=None):
             return False
     code = f"{secrets.randbelow(1_000_000):06d}"
     salt = os.urandom(16).hex()
-    digest = _password_digest(code, salt)
+    digest = _email_challenge_digest(code, salt)
     with sqlite3.connect(DB_FILE, timeout=30) as conn:
         conn.execute(
             "INSERT INTO account_email_challenges(user_id,purpose,pending_email,code_salt,code_hash,expires_at,sent_at,attempts) "
@@ -351,7 +391,7 @@ def _check_email_code(user_id, purpose, code):
             conn.execute("DELETE FROM account_email_challenges WHERE user_id=? AND purpose=?", (int(user_id), purpose))
             conn.commit()
             return None
-        if not hmac.compare_digest(_password_digest(str(code).strip(), salt), expected):
+        if not hmac.compare_digest(_email_challenge_digest(str(code).strip(), salt), expected):
             conn.execute(
                 "UPDATE account_email_challenges SET attempts=attempts+1 WHERE user_id=? AND purpose=?",
                 (int(user_id), purpose),
@@ -361,21 +401,6 @@ def _check_email_code(user_id, purpose, code):
         conn.execute("DELETE FROM account_email_challenges WHERE user_id=? AND purpose=?", (int(user_id), purpose))
         conn.commit()
     return pending_email if purpose == "bind_email" else True
-
-
-def _reset_account_password(username, code, new_password):
-    with sqlite3.connect(DB_FILE, timeout=30) as conn:
-        row = conn.execute("SELECT id FROM app_users WHERE username=? COLLATE NOCASE", (username,)).fetchone()
-    if not row or not _check_email_code(row[0], "password_reset", code):
-        return False
-    salt = os.urandom(16).hex()
-    with sqlite3.connect(DB_FILE, timeout=30) as conn:
-        conn.execute(
-            "UPDATE app_users SET password_salt=?,password_hash=? WHERE id=?",
-            (salt, _password_digest(new_password, salt), int(row[0])),
-        )
-        conn.commit()
-    return True
 
 
 def _confirm_recovery_email(user_id, code):
