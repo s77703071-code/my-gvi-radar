@@ -115,6 +115,17 @@ def render_analysis(auth_user, selected_stock, selected_module, explanation_styl
         render_legacy_portfolio(_render_stock_actions, auth_user, open_chart=_jump_to_stock_diagnosis)
         return
 
+    if selected_module == "📊 當日全市場三大法人佔股本比 Top 10":
+        # Stock diagnosis refreshes a separate cache. Do not execute it
+        # in a hidden tab on a page explicitly intended for read-only browsing.
+        rankings_tab, help_tab = st.tabs(("法人榜單", "使用說明"))
+        with rankings_tab:
+            render_rankings(_render_stock_actions, auth_user)
+        with help_tab:
+            _render_market_psychology_guide(st, selected_module, explanation_style)
+            st.caption("要分析個股，請在榜單選取一列，再按「使用個股即時診斷」。")
+        return
+
     primary_labels = {
         "📊 彩色 K 線圖與成交量": "K 線與指標",
         "📦 籌碼流向參考": "籌碼分析",
@@ -125,7 +136,6 @@ def render_analysis(auth_user, selected_stock, selected_module, explanation_styl
         "🧠 智慧型雙策略網格系統": "雙策略網格",
         "🚀 華爾街機構級三核心策略雷達": "雷達選股",
         "🏦 台股三大法人獨立選股策略": "法人篩選",
-        "📊 當日全市場三大法人佔股本比 Top 10": "法人榜單",
     }
     chart_page = selected_module == "📊 彩色 K 線圖與成交量"
     main_view, data_view, help_view = st.tabs((
@@ -258,5 +268,3 @@ def render_analysis(auth_user, selected_stock, selected_module, explanation_styl
             render_radar(_render_stock_actions, cfg, explanation_style, selected_tf)
         if selected_module == '🏦 台股三大法人獨立選股策略':
             render_institutional()
-        if selected_module == '📊 當日全市場三大法人佔股本比 Top 10':
-            render_rankings(_render_stock_actions)

@@ -40,6 +40,7 @@ PACKED_VERSIONS = {**MARKET_EVIDENCE_VERSIONS, "history_codec":CODEC_VERSION}
 ANNUALIZATION_VERSIONS = {**PACKED_VERSIONS, "annualization_basis":"opening_nav_close"}
 CONFIGURED_CORRELATION_VERSIONS = {**ANNUALIZATION_VERSIONS, "configured_correlation":"1"}
 VERSIONS = {**CONFIGURED_CORRELATION_VERSIONS, "historical_hedge_effects":"1"}
+INDEPENDENT_FUNDING_VERSIONS = {**VERSIONS, "funding_model":"independent_1"}
 MARKET_MEASUREMENTS = ("short_move_pct", "long_move_pct", "annual_volatility_pct", "latest_move_pct")
 LEGACY_STRESS_CASES = (
     GridStressScenario("反向避險情境",-20,15),
@@ -156,6 +157,12 @@ def _comparison_record(result, market, benchmark, policy, *, versions):
                                            for fill in path.fills])}
                   for path in result.paths],
     }
+    if "funding_model" in versions:
+        record["funding"] = _decimal_strings({
+            "primary":result.primary_budget,
+            "hedge":result.hedge_budget,
+            "idle":result.initial_capital - result.primary_budget - result.hedge_budget,
+        })
     if "risk_history" in versions:
         record["risk_history"] = _risk_record(result)
     if "historical_stress" in versions:
@@ -227,7 +234,8 @@ def price_only_display(result, market, benchmark, market_policy, hedge_plan):
             "hedge_plan": {"mode": hedge_plan.mode},
             "market_policy": _decimal_strings(asdict(market_policy)),
         },
-        "result": _comparison_record(result, market, benchmark, market_policy, versions=VERSIONS),
+        "result": _comparison_record(result, market, benchmark, market_policy,
+                                     versions=INDEPENDENT_FUNDING_VERSIONS if result.primary_budget is not None else VERSIONS),
     }
 
 
@@ -235,9 +243,15 @@ def capture_hedge_grid(history, result, market, grid, hedge_plan, costs, market_
                        *, preceding=None):
     if history.price_only:
         raise ValueError("僅價格試算不能建立已核對的研究快照。")
+    plan = asdict(hedge_plan)
+    if hedge_plan.primary_budget is None:
+        plan.pop("primary_budget")
+        versions = VERSIONS
+    else:
+        versions = INDEPENDENT_FUNDING_VERSIONS
     inputs = {
-        **_history_record(history), "versions": VERSIONS,
-        "grid": _decimal_strings(asdict(grid)), "hedge_plan": _decimal_strings(asdict(hedge_plan)),
+        **_history_record(history), "versions": versions,
+        "grid": _decimal_strings(asdict(grid)), "hedge_plan": _decimal_strings(plan),
         "market_policy": _decimal_strings({**asdict(market_policy),
                                             "eligible_regimes": sorted(market_policy.eligible_regimes)}),
         "grid_costs": _decimal_strings(tuple(costs)),
@@ -250,7 +264,7 @@ def capture_hedge_grid(history, result, market, grid, hedge_plan, costs, market_
     archive = {
         "schema": SCHEMA, "kind": "hedge_grid", "input": inputs, "input_digest": _digest(inputs),
         "runtime": {"numpy":np.__version__,"pandas":pd.__version__},
-        "result": _comparison_record(result, market, history.market, market_policy, versions=VERSIONS),
+        "result": _comparison_record(result, market, history.market, market_policy, versions=versions),
     }
     start,end,_ = archive["result"]["holdout"]
     summary = [
@@ -284,7 +298,12 @@ def _restore_values(values, size):
 
 
 def _study_parameters(inputs, bars):
-    hedge_plan = HedgeGridPlan(**inputs["hedge_plan"])
+    hedge_plan_fields = inputs["hedge_plan"]
+    if ("primary_budget" in hedge_plan_fields) != ("funding_model" in inputs["versions"]):
+        raise ValueError("資金版本與研究參數不符。")
+    hedge_plan = HedgeGridPlan(**hedge_plan_fields)
+    if "funding_model" in inputs["versions"] and hedge_plan.primary_budget is None:
+        raise ValueError("新版研究缺少主要策略資金。")
     policy = {**inputs["market_policy"]}
     policy["eligible_regimes"] = frozenset(policy["eligible_regimes"])
     weights = dict(inputs["portfolio_weights"])
@@ -321,7 +340,7 @@ def replay_hedge_grid_archive(archive, expected_symbol=None):
     versions = inputs.get("versions")
     if versions not in (BASE_VERSIONS, RISK_VERSIONS, HISTORICAL_STRESS_VERSIONS,
                         POSITION_STRESS_VERSIONS, MARKET_EVIDENCE_VERSIONS, PACKED_VERSIONS,
-                        ANNUALIZATION_VERSIONS, CONFIGURED_CORRELATION_VERSIONS, VERSIONS):
+                        ANNUALIZATION_VERSIONS, CONFIGURED_CORRELATION_VERSIONS, VERSIONS, INDEPENDENT_FUNDING_VERSIONS):
         raise ValueError("目前版本無法重跑這份研究。")
     try:
         days = inputs["dates"]

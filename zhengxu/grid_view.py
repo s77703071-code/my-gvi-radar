@@ -17,7 +17,10 @@ from .module_registry import FIXED_GRID_PAGE, FIXED_GRID_PLAN_KEY, GRID_PAGE_KEY
 
 def _send_fixed_plan(plan):
     validate_grid_plan(plan)
-    st.session_state[FIXED_GRID_PLAN_KEY] = plan
+    plans = st.session_state.get(FIXED_GRID_PLAN_KEY)
+    if not isinstance(plans, dict):
+        plans = {} if plans is None else {plans.symbol: plans}
+    st.session_state[FIXED_GRID_PLAN_KEY] = {**plans, plan.symbol: plan}
     st.session_state[GRID_PAGE_KEY] = FIXED_GRID_PAGE
 
 
@@ -55,37 +58,36 @@ def render_grid(price_val, selected_stock):
 
         grid_history = fetch_grid_daily_history(selected_stock)
         recommended_lower, recommended_upper, recommended_count, recommendation_reason = recommend_dynamic_grid(grid_p, grid_history)
-        if st.session_state.get("_grid_default_stock") != selected_stock:
-            st.session_state["_grid_default_stock"] = selected_stock
-            st.session_state["grid_lower"] = recommended_lower
-            st.session_state["grid_upper"] = recommended_upper
-            st.session_state["grid_num"] = recommended_count
-
+        settings = st.session_state.setdefault("grid_preferences_by_symbol", {})
+        defaults = dict(lower=recommended_lower, upper=recommended_upper, count=recommended_count)
+        draft = settings.setdefault(selected_stock, {
+            **defaults, "capital": 100000, "mode": "1. 固定比例再平衡 (例如 1:1)", "ratio": 50,
+        })
+        keys = {field: f"grid_widget:{selected_stock}:{field}" for field in draft}
         st.info(f"**本檔建議預設理由：**{recommendation_reason}")
         if st.button("恢復本檔建議預設值", key="grid_restore_recommended"):
-            st.session_state["grid_lower"] = recommended_lower
-            st.session_state["grid_upper"] = recommended_upper
-            st.session_state["grid_num"] = recommended_count
+            draft.update(defaults)
+            for field, value in defaults.items():
+                st.session_state[keys[field]] = value
+        for field, key in keys.items():
+            if key not in st.session_state:
+                st.session_state[key] = draft[field]
 
         g_top1, g_top2, g_top3 = st.columns(3)
-        with g_top1:
-            total_capital = st.number_input("💵 投入總資金 (元/$)", min_value=1,value=100000, step=10000, key="grid_capital")
-        with g_top2:
-            grid_strategy = st.selectbox(
-                "🎯 選擇網格核心策略機制",
-                options=["1. 固定比例再平衡 (例如 1:1)", "2. 固定股數交易", "3. 庫存百分比管理"],
-                key="grid_strat_select"
-            )
-        with g_top3:
-            init_stock_ratio = st.slider("⚖️ 初始股票部位佔比 (%)", min_value=10, max_value=90, value=50, step=5, key="grid_init_ratio")
-
+        total_capital = g_top1.number_input("💵 投入總資金 (元/$)", min_value=1, step=10000, key=keys["capital"])
+        grid_strategy = g_top2.selectbox(
+            "🎯 選擇網格核心策略機制",
+            ["1. 固定比例再平衡 (例如 1:1)", "2. 固定股數交易", "3. 庫存百分比管理"],
+            key=keys["mode"],
+        )
+        init_stock_ratio = g_top3.slider("⚖️ 初始股票部位佔比 (%)", 10, 90, step=5, key=keys["ratio"])
         g_col1, g_col2, g_col3 = st.columns(3)
-        with g_col1:
-            input_lower = st.number_input("網格下限價格", min_value=0.01, step=0.01, format="%.2f", key="grid_lower")
-        with g_col2:
-            input_upper = st.number_input("網格上限價格", min_value=0.01, step=0.01, format="%.2f", key="grid_upper")
-        with g_col3:
-            input_num = st.number_input("規劃總格數", min_value=3, max_value=50, step=1, key="grid_num")
+        input_lower = g_col1.number_input("網格下限價格", min_value=0.01, step=0.01, format="%.2f", key=keys["lower"])
+        input_upper = g_col2.number_input("網格上限價格", min_value=0.01, step=0.01, format="%.2f", key=keys["upper"])
+        input_num = g_col3.number_input("規劃總格數", min_value=3, max_value=50, step=1, key=keys["count"])
+        for field, key in keys.items():
+            draft[field] = st.session_state[key]
+        st.caption("本次登入會依股票代碼保留配置；登出即清除。")
 
         if feature_enabled("GVI_GRID_WORKSPACE"):
             plan = GridPlan(selected_stock,input_lower,input_upper,input_num,total_capital,
@@ -111,7 +113,7 @@ def render_grid(price_val, selected_stock):
         sell_level_count = int(np.sum(levels > grid_p))
         reference_level_count = int(input_num - buy_level_count - sell_level_count)
         if input_upper <= grid_p:
-            st.warning(f"現價 {grid_p:.2f} 高於或等於網格上限 {input_upper:.2f}，目前沒有賣出價位；這通常是上下限沿用舊股票設定所致，請提高上限或恢復本檔建議預設值。")
+            st.warning(f"現價 {grid_p:.2f} 高於或等於網格上限 {input_upper:.2f}，目前沒有賣出價位；請提高上限或恢復本檔建議預設值。")
         elif input_lower >= grid_p:
             st.warning(f"現價 {grid_p:.2f} 低於或等於網格下限 {input_lower:.2f}，目前沒有買進價位；請降低下限或恢復本檔建議預設值。")
         else:

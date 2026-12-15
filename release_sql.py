@@ -45,6 +45,7 @@ PAUSE = (
     "competition_short_portal_pause.sql",
     "competition_short_policy_pause.sql",
     "account_watchlist_pause.sql",
+    "account_research_notes_pause.sql",
     "account_deletion_request_pause.sql",
     "account_session_guard_pause.sql",
     "member_account_export_pause.sql",
@@ -106,6 +107,7 @@ def paired_batch(*names):
 
 RELEASE_BATCHES = {
     "account-watchlist": paired_batch("account_watchlist"),
+    "account-research-notes": paired_batch("account_research_notes"),
     "account-session-guard": paired_batch("account_session_guard"),
     "account-deletion-request": paired_batch("account_deletion_request"),
     "portfolio-risk-watch": paired_batch("portfolio_risk_watch"),
@@ -180,6 +182,7 @@ OPTIONAL_INSTALL = {
     "simulation-shared-close": ("simulation_shared_close_install.sql",),
     "competition-taiwan-close-sync": ("competition_taiwan_close_sync_install.sql",),
     "account-watchlist": ("account_watchlist_install.sql",),
+    "account-research-notes": ("account_research_notes_install.sql",),
     "account-session-guard": ("account_session_guard_install.sql",),
     "account-deletion-request": ("account_deletion_request_install.sql",),
     "account-retention-audit": ("account_retention_audit_install.sql",),

@@ -33,6 +33,18 @@ class HedgeGridPlan:
     fixed_fraction_pct: Decimal | None = None
     lookback: int | None = None
     minimum_inverse_correlation: Decimal | None = None
+    # None preserves the original reserve-coupled ledger for old snapshots.
+    primary_budget: Decimal | None = None
+
+
+def grid_funding_rules(plan):
+    rules = check_hedge_rules(plan.risk_thresholds,plan.risk_allocations_pct,plan.total,plan.reserve,
+                             plan.trade_cost_pct,allow_zero_reserve=plan.primary_budget is not None)
+    _, _, total, reserve, _ = rules
+    primary = total - reserve if plan.primary_budget is None else ledger_number(plan.primary_budget)
+    if primary is None or not 0 < primary <= total - reserve:
+        raise ValueError("主要策略資金須大於零，且與避險預留合計不得超過共同研究本金。")
+    return rules, primary, total - primary - reserve
 
 
 @dataclass(frozen=True)
@@ -150,9 +162,7 @@ def _target_fraction(mode, risk_cap, fixed, inverse_minimum, evidence, exposure,
 def study_hedge_grid(plan, primary_equity, primary_exposure, hedge_close, *, evaluation_start, market_close=None,
                      signal_value=None, portfolio_basis=None, hedge_distributions=None, observe_configured_modes=True):
     """Mark existing positions first, then execute the prior session's decision at this close."""
-    thresholds, allocations, total, reserve, rate = check_hedge_rules(
-        plan.risk_thresholds, plan.risk_allocations_pct, plan.total, plan.reserve, plan.trade_cost_pct,
-    )
+    (thresholds, allocations, total, reserve, rate), primary_budget, idle_cash = grid_funding_rules(plan)
     if plan.mode not in HEDGE_GRID_MODES or not isinstance(primary_equity, pd.Series):
         raise ValueError("請選擇有效的對沖模式並提供主要資產淨值。")
     index = primary_equity.index
@@ -196,7 +206,7 @@ def study_hedge_grid(plan, primary_equity, primary_exposure, hedge_close, *, eva
         evidence = _rolling_evidence(signal, hedge_signal, reference, plan.lookback)
 
     cash, units, market_pnl, income = reserve, ZERO, ZERO, ZERO
-    peak, prior_primary, prior_exposure = total - reserve, None, None
+    peak, prior_primary, prior_exposure = primary_budget, None, None
     prior_date, prior_close = None, None
     marks = []
     for session in index[index >= start]:
@@ -226,9 +236,13 @@ def study_hedge_grid(plan, primary_equity, primary_exposure, hedge_close, *, eva
             cash = max(ZERO, cash - trade - cost)
             hedge_value += trade
         peak = max(peak, main)
+        equity = main + cash + hedge_value + income
+        unhedged = main + reserve
+        if plan.primary_budget is not None:
+            equity += idle_cash
+            unhedged = main + (total - primary_budget)
         marks.append(HedgeGridMark(session, prior_date, level, status, *coefficients, main, exposure,
-                                   hedge_value, cash, market_pnl, income, main + cash + hedge_value + income,
-                                   main + reserve, trade, cost, close))
+                                   hedge_value, cash, market_pnl, income, equity, unhedged, trade, cost, close))
         prior_primary = main
         prior_exposure = Decimal(str(sizing_exposure.at[session]))
         prior_date, prior_close = session, close

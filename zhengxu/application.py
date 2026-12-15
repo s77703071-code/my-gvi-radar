@@ -29,7 +29,8 @@ from .member_benefits_view import render_member_benefits
 from .member_store_view import render_member_store
 from .module_registry import (BACKGROUND, COMMUNITY, COMPETITION, DUAL_GRID_MODULE, EDUCATION,
                               GRID_GENERATOR, GRID_PAGE_KEY, GRID_PAGES, GRID_WORKSPACE, HEDGE, HISTORICAL_REPLAY,
-                              MEMBER_BENEFITS, MEMBER_STORE, MODULE_GROUPS, PAPER_TRADING, TRADE_JOURNAL)
+                              MEMBER_BENEFITS, MEMBER_STORE, MODULE_GROUPS, PAPER_TRADING, TRADE_JOURNAL,
+                              analysis_feature_statuses)
 from .paper_view import render_paper
 from .platform_access_view import ROUTES, read_access, render_platform_access, show_if_allowed
 from .release_identity import source_fingerprint
@@ -223,6 +224,10 @@ def run():
                         st.button(module, key=f"workbench_menu_{index}", width="stretch",
                                   type="primary" if not workbench_open and module == selected_module else "secondary",
                                   on_click=_open_workbench_module, args=(module,))
+        with st.expander("研究功能位置與狀態"):
+            for name, status, hint in analysis_feature_statuses(feature_enabled("GVI_RADAR_FACTOR_STUDY")):
+                st.markdown(f"**{name}｜{status}**")
+                st.caption(hint)
     navigation.markdown("### 🗣️ 解說風格與版面")
     explanation_style = navigation.radio(
         "選擇顯示方式",
