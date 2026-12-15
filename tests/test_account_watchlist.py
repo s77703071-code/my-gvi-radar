@@ -93,3 +93,36 @@ class WatchlistConfirmationTest(TestCase):
         app.run()
         self.assertFalse(app.checkbox)
         self.assertTrue(any("雲端已儲存 0 檔" in item.value for item in app.caption))
+
+
+class WatchlistAliasContract(TestCase):
+    def test_aliases_save_one_listing_without_guessing_market(self):
+        from zhengxu.account_watchlist import canonical_watchlist_slots
+        from zhengxu.market_data import canonical_watch_symbol
+        from unittest.mock import patch
+        draft = [" 2603 ", "2603.tw", "3293", "3293.TWO", "ABCD", "9999", "0050.tw"] + [""] * 5
+        expected = ("2603.TW", "", "3293.TWO", "", "ABCD", "9999", "0050.TW") + ("",) * 5
+
+        def rpc(account, route, payload):
+            self.assertEqual(payload, {"p_codes": list(expected), "p_revision": 3})
+            return {"status": "saved", "revision": 4}
+
+        self.assertEqual(canonical_watchlist_slots(draft), expected)
+        self.assertEqual(save_watchlist({}, draft, 3, rpc=rpc), (4, expected))
+        with patch.dict("zhengxu.market_data.STOCK_NAME_MAP", {"2603.TWO": "collision"}):
+            self.assertEqual(canonical_watch_symbol("2603"), "2603")
+
+    def test_legacy_slots_can_be_normalized_on_explicit_save(self):
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_string(_WATCHLIST_UI.replace(
+            '("2330.TW",) + ("",) * 11', '("2603", "2603.TW") + ("",) * 10'
+        ).replace(
+            '["2330.TW"] + [""] * 11', '["2603", "2603.TW"] + [""] * 10'
+        )).run()
+        self.assertFalse(app.button(key="trader_watchlist_save").disabled)
+        self.assertTrue(any("草稿可掃描 1 檔" in caption.value for caption in app.caption))
+        self.assertEqual(app.session_state["test_saves"], [])
+        app.button(key="trader_watchlist_save").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["test_saves"], [(("2603.TW",) + ("",) * 11, 3)])

@@ -23,7 +23,7 @@ from .module_registry import DUAL_GRID_MODULE, EDUCATION, FIXED_GRID_PLAN_KEY, G
 from .notifications_view import render_notifications
 from .market_data import (
     INDEX_HISTORY_PERIOD,
-    STOCK_NAME_MAP,
+    canonical_watch_symbol,
     WORKBENCH_INDEXES,
     _market_index_history,
     _render_market_overview,
@@ -121,13 +121,13 @@ def _stock_search_lookup(ticker):
     if not STOCK_SEARCH_PATTERN.fullmatch(symbol):
         return None, "請輸入有效的股票代碼，例如 2330.TW 或 NVDA；目前標的未更改。"
     if re.fullmatch(r"[0-9]{4}", symbol):
-        taiwan_symbols = [symbol + suffix for suffix in (".TW", ".TWO") if symbol + suffix in STOCK_NAME_MAP]
-        if len(taiwan_symbols) != 1:
+        resolved = canonical_watch_symbol(symbol)
+        if resolved == symbol:
             return None, (
                 f"無法從內建清單唯一確認 {symbol} 的市場。"
                 f"請加上 .TW（上市）或 .TWO（上櫃）；目前標的未更改。"
             )
-        symbol = taiwan_symbols[0]
+        symbol = resolved
     return symbol, None
 
 
