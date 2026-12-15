@@ -67,6 +67,7 @@ class HedgeGridMark:
     trade_notional: Decimal
     cost: Decimal
     hedge_close: Decimal
+    hedge_shares: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -242,7 +243,7 @@ def study_hedge_grid(plan, primary_equity, primary_exposure, hedge_close, *, eva
             equity += idle_cash
             unhedged = main + (total - primary_budget)
         marks.append(HedgeGridMark(session, prior_date, level, status, *coefficients, main, exposure,
-                                   hedge_value, cash, market_pnl, income, equity, unhedged, trade, cost, close))
+                                   hedge_value, cash, market_pnl, income, equity, unhedged, trade, cost, close, units))
         prior_primary = main
         prior_exposure = Decimal(str(sizing_exposure.at[session]))
         prior_date, prior_close = session, close

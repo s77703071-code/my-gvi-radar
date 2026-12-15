@@ -85,7 +85,7 @@ def _logout_account():
             "account_trade_export_", "account_community_export_", "account_deletion_",
             "ai_report_", "ai_provider_", "send_ai_report_email_",
             "stock_screen_", "research_note_",
-            "workbench_", "trader_watchlist_", "trader_watch_ticker_", "observer_action_notice_",
+            "workbench_", "stock_search_", "trader_watchlist_", "trader_watch_ticker_", "observer_action_notice_",
         )):
             st.session_state.pop(key, None)
 
@@ -109,9 +109,39 @@ def _open_workbench_module(module):
     st.session_state["sidebar_strategy_selector"] = module
 
 
+DEFAULT_RESEARCH_SYMBOL = "3293.TWO"
+STOCK_SEARCH_PATTERN = re.compile(r"\^?[A-Z0-9][A-Z0-9.=^\-]{0,23}")
+
+
 def _jump_to_stock_diagnosis(ticker):
+    symbol = str(ticker).strip().upper()
     _open_workbench_module("📊 彩色 K 線圖與成交量")
-    st.session_state["selected_stock_input"] = str(ticker).strip().upper()
+    st.session_state["selected_stock_input"] = symbol
+    st.session_state["stock_search_query"] = symbol
+    st.session_state.pop("stock_search_error", None)
+
+
+def _submit_sidebar_stock_search():
+    ticker = st.session_state.get("stock_search_query", "").strip().upper()
+    if STOCK_SEARCH_PATTERN.fullmatch(ticker):
+        _jump_to_stock_diagnosis(ticker)
+    else:
+        st.session_state["stock_search_error"] = True
+
+
+def _render_sidebar_stock_search():
+    active = st.session_state.setdefault("selected_stock_input", DEFAULT_RESEARCH_SYMBOL)
+    if "stock_search_query" not in st.session_state:
+        st.session_state["stock_search_query"] = active
+    st.sidebar.markdown("---")
+    st.sidebar.markdown("### 🔍 全球個股即時診斷")
+    st.sidebar.caption("上市請加 `.TW`，上櫃請加 `.TWO`（例如：3293.TWO）。按 Enter 或按鈕開啟 K 線。")
+    with st.sidebar.form("stock_search", border=False, enter_to_submit=True):
+        st.text_input("輸入台美股代碼：", key="stock_search_query")
+        st.form_submit_button("開啟個股 K 線", on_click=_submit_sidebar_stock_search, width="stretch")
+    if st.session_state.get("stock_search_error"):
+        st.sidebar.warning("請輸入有效的股票代碼，例如 2330.TW 或 NVDA；目前標的未更改。")
+    return active
 
 
 def _open_workbench_watch_symbol():
@@ -137,7 +167,7 @@ def _render_workbench_watchlist():
 
 def _submit_workbench_search():
     ticker = st.session_state.get("workbench_search_input", "").strip().upper()
-    if re.fullmatch(r"\^?[A-Z0-9][A-Z0-9.=^\-]{0,23}", ticker):
+    if STOCK_SEARCH_PATTERN.fullmatch(ticker):
         _jump_to_stock_diagnosis(ticker)
         st.session_state.pop("workbench_search_error", None)
     else:
@@ -157,7 +187,7 @@ def _render_workbench_header(histories=None):
                     st.form_submit_button("搜尋", on_click=_submit_workbench_search, width="stretch")
             if st.session_state.get("workbench_search_error"):
                 st.warning("請輸入股票代碼，例如 2330.TW 或 NVDA。")
-        with quotes:
+        with quotes.container(key="workbench_market_cards"):
             _render_market_overview(compact=True, histories=histories)
 
 
@@ -375,7 +405,7 @@ def _render_investment_workbench(account, explanation_style):
         hero_image = b64encode(backdrop.read_bytes()).decode("ascii")
         st.markdown(
             '<style class="zhengxu-workbench-theme">.st-key-workbench_hero {'
-            'background-image: linear-gradient(90deg,#0a2d22e8,#0a2d2245),'
+            'background-image: linear-gradient(90deg,#0a2d22eb,#0a2d22ad),'
             f'url("data:image/webp;base64,{hero_image}") !important;'
             '}</style>',
             unsafe_allow_html=True,
@@ -385,25 +415,29 @@ def _render_investment_workbench(account, explanation_style):
         .st-key-zhengxu_workbench [data-testid="stDataFrame"] [data-testid="stElementToolbar"] {
             display: none !important;
         }
-        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"]
-        > [data-testid="stElementContainer"]:has(.zhengxu-workbench-theme) {
+        [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has(.zhengxu-workbench-theme) {
             display: none;
         }
         .st-key-zhengxu_workbench { color: #173b2c; gap: .7rem !important; }
         .st-key-zhengxu_workbench :is(h1, h2, h3, h4) { color: #173b2c !important; }
         .st-key-zhengxu_workbench h3 { font-size: 1.15rem !important; padding: 0 0 .2rem; }
         .st-key-workbench_hero {
-            min-height: 114px; justify-content: center; border-radius: 13px;
-            background-color: #123e2c; background-size: cover; background-position: center 47%;
-            padding: .65rem 1.6rem; gap: .4rem !important;
+            border-radius: 13px; background-color: #123e2c;
+            background-size: cover; background-position: center 47%;
         }
-        .st-key-zhengxu_workbench .st-key-workbench_hero :is(h1, p, span) { color: #fff !important; }
-        .st-key-workbench_hero h1 { font-size: 2rem !important; padding: 0 !important; line-height: 1.15; }
+        .zhengxu-workbench-hero-copy {
+            min-height: 7.1rem; box-sizing: border-box; display: grid;
+            align-content: center; gap: .4rem; padding: .85rem 1.6rem;
+        }
+        .st-key-zhengxu_workbench .zhengxu-workbench-hero-copy h1 {
+            color: #fff !important; margin: 0; padding: 0;
+            font-size: clamp(1.35rem, 4.7vw, 2rem); line-height: 1.24;
+        }
+        .st-key-zhengxu_workbench .zhengxu-workbench-hero-copy p {
+            color: #f3f8ee !important; margin: 0; font-size: .92rem; line-height: 1.4;
+        }
         .st-key-zhengxu_workbench [data-testid="stCaptionContainer"] :is(p, span) {
             color: #486657 !important;
-        }
-        .st-key-zhengxu_workbench .st-key-workbench_hero [data-testid="stCaptionContainer"] :is(p, span) {
-            color: #f3f8ee !important;
         }
         .st-key-zhengxu_workbench [class*="st-key-workbench_card_"],
         .st-key-zhengxu_workbench [data-testid="stMetric"] {
@@ -434,8 +468,12 @@ def _render_investment_workbench(account, explanation_style):
         .st-key-workbench_topbar [data-testid="stCaptionContainer"] p { font-size: .69rem; }
         .st-key-workbench_topbar [data-testid="stForm"] { padding: 0 !important; }
         .st-key-workbench_topbar [data-testid="stFormSubmitButton"] button {
-            background: #236647 !important; box-shadow: none !important;
-            padding: .22rem .42rem !important; font-size: .8rem !important;
+            background: #164c37 !important; color: #fff !important; border: 1px solid #164c37;
+            box-shadow: none !important; min-height: 44px;
+            padding: .25rem .65rem !important; font-size: .88rem !important;
+        }
+        .st-key-workbench_topbar [data-testid="stFormSubmitButton"] button:hover {
+            background: #0e3628 !important; color: #fff !important;
         }
         .st-key-workbench_topbar [data-testid="stTextInput"] input {
             background: #fff !important; color: #173b2c !important; border-color: #cadcd1 !important;
@@ -446,9 +484,27 @@ def _render_investment_workbench(account, explanation_style):
             :is([data-testid="column"], [data-testid="stColumn"]) {
                 flex-basis: 100% !important; width: 100% !important; min-width: 100% !important;
             }
-            .st-key-workbench_topbar > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
-                flex-basis: 100% !important; width: 100% !important;
+            .st-key-workbench_topbar > [data-testid="stHorizontalBlock"] {
+                display: grid !important; grid-template-columns: minmax(0, 1fr); gap: .65rem;
             }
+            :is(.st-key-workbench_market_cards, .st-key-workbench_search)
+            [data-testid="stHorizontalBlock"] {
+                display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem;
+            }
+            .st-key-workbench_search [data-testid="stHorizontalBlock"] {
+                grid-template-columns: minmax(0, 1fr) auto;
+            }
+            .st-key-workbench_topbar [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+                min-width: 0 !important; width: auto !important;
+            }
+            .st-key-workbench_market_cards [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+                background: #fff; border: 1px solid #cadcd1; border-radius: 8px;
+                padding: .25rem .3rem; box-sizing: border-box;
+            }
+            .st-key-workbench_market_cards [data-testid="stCaptionContainer"] p {
+                line-height: 1.35; overflow-wrap: anywhere;
+            }
+            .zhengxu-workbench-hero-copy { min-height: 0; padding: .8rem .9rem; }
         }
         </style>
     """, unsafe_allow_html=True)
@@ -457,8 +513,11 @@ def _render_investment_workbench(account, explanation_style):
         index_histories = {symbol: _market_index_history(symbol) for _, symbol, _ in WORKBENCH_INDEXES}
         _render_workbench_header(index_histories)
         with st.container(key="workbench_hero"):
-            st.title("投資工作台")
-            st.caption("正序 · 投資，從理解開始")
+            st.markdown(
+                '<section class="zhengxu-workbench-hero-copy">'
+                '<h1>投資工作台</h1><p>正序 · 投資，從理解開始</p></section>',
+                unsafe_allow_html=True,
+            )
         show_trades = cloud and feature_enabled("GVI_PORTFOLIO_PILOT_TRADE")
         labels = ["總覽", "自選股與回測"]
         if show_trades:

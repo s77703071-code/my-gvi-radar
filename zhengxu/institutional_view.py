@@ -17,6 +17,7 @@ from .market_data import (
     record_institutional_strategy_snapshot,
 )
 from .research_handoff import open_research_with_evidence
+from .result_layout import with_display_dates
 
 
 def _open_institutional_research(scope, evidence):
@@ -90,7 +91,8 @@ def render_institutional():
                         '投信買進佔股本比(%)', '投信賣出佔股本比(%)', '投信買賣超佔股本比(%)',
                         '自營商買進佔股本比(%)', '自營商賣出佔股本比(%)', '自營商買賣超佔股本比(%)']
                     pct_cols = [c for c in inst_display_cols if c.endswith('(%)')]
-                    st.dataframe(inst_result[inst_display_cols].style.format({c: '{:+.4f}%' for c in pct_cols}), use_container_width=True)
+                    display = with_display_dates(inst_result[inst_display_cols], ("資料日期",))
+                    st.dataframe(display.style.format({c: '{:+.4f}%' for c in pct_cols}), width="stretch")
                     export_frame = inst_result[inst_display_cols].copy()
                     csv_col, excel_col = st.columns(2)
                     with csv_col:
@@ -139,7 +141,7 @@ def render_institutional():
             if not isinstance(streak_table, pd.DataFrame) or streak_table.empty:
                 st.info("目前尚無符合條件的連續淨買超或淨賣超個股；請在後續不同官方資料日再次執行，系統才會累積新的觀察。")
             else:
-                streak_display = streak_table.copy()
+                streak_display = with_display_dates(streak_table, ("起始資料日", "最新資料日"))
                 for column in ('最新單日淨額（股）', '連續期間累計淨額（股）'):
                     streak_display[column] = streak_display[column].map(
                         lambda value: f"{value:+,.0f}" if pd.notna(value) else "—"
