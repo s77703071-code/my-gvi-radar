@@ -118,3 +118,80 @@ def qarp_scan_summary(rows, universe, *, gvi, momentum, limit=5):
     return {"total": len(code_set), "complete": len(complete), "missing": missing,
             "near": [entry[2] for entry in near[:limit]], "other_gates_missing": other_gates_missing,
             "exclusions": [{"股票代碼": t, "原因": reasons.get(t) or "掃描未取得可用輸入"} for t in missing]}
+
+
+RADAR_SCORE_METHOD = (
+    "先套用所有勾選門檻，再在全部通過標的中分別按 GVI、動能高點比值、自由現金流收益率由低到高算百分位"
+    "（同值取平均名次）。所選因子的百分位等權平均 × 100，四捨五入至一位小數；QARP 的 PEG 只用於門檻，"
+    "不加進子分數。前 20 名只是顯示上限，分數不是勝率或預測報酬。"
+)
+
+
+def radar_scan_audit(rows, universe, ranked, chosen, *, skipped=None, issues=None):
+    """Freeze the counted scan and each ticker's evidence at the actual run."""
+    selected = tuple(chosen)
+    skipped = skipped or {}
+    issues = issues or {}
+    raw_by_code = {row["股票代碼"]: row for row in rows.to_dict("records")} if not rows.empty else {}
+    ranked_by_code = {row["股票代碼"]: row for row in ranked.to_dict("records")} if not ranked.empty else {}
+    checks = (
+        ("GVI", "gvi_raw", ">=", RADAR_THRESHOLDS["gvi"], "GVI_Rank"),
+        ("動能高點比值", "mo_raw", ">=", RADAR_THRESHOLDS["momentum"], "MO_Rank"),
+        ("自由現金流收益率", "fcf_raw", ">=", RADAR_THRESHOLDS["fcf"], "FCF_Rank"),
+        ("PEG", "本益成長比(PEG)", "<=", RADAR_THRESHOLDS["peg"], None),
+    )
+    active = [check for check, enabled in zip(checks, (*selected, selected[2]), strict=True) if enabled]
+    records = {}
+    counts = {status: 0 for status in ("通過", "未達門檻", "資料不足", "未完成掃描")}
+    for code in dict.fromkeys(universe):
+        raw, rating = raw_by_code.get(code), ranked_by_code.get(code, {})
+        warnings = list(dict.fromkeys(f"{source}：{kind}" for source, kind in issues.get(code, ())))
+        if raw is None:
+            reason = skipped.get(code) or "沒有可用掃描紀錄"
+            status = "未完成掃描"
+            details = []
+        else:
+            notes, details = [], []
+            missing = False
+            for label, key, direction, limit, percentile in active:
+                value = raw.get(key)
+                has_value = pd.notna(value)
+                passed = bool(has_value and (value >= limit if direction == ">=" else value <= limit))
+                threshold = f"{'≥' if direction == '>=' else '≤'} {limit:g}" + (
+                    "%" if key in ("mo_raw", "fcf_raw") else ""
+                )
+                rule_result = ("通過" if passed else "未達門檻") if has_value else "資料不足"
+                if not has_value:
+                    missing = True
+                    notes.append(f"{label} 缺資料")
+                elif not passed:
+                    notes.append(f"{label} 未達 {threshold}")
+                placement = rating.get(percentile) if percentile else None
+                suffix = "%" if key in ("mo_raw", "fcf_raw") else ""
+                details.append({
+                    "已選條件": label, "資料": (
+                        f"{value:.4f}" if key == "gvi_raw" else f"{value:.2f}{suffix}"
+                    ) if has_value else "資料不足",
+                    "門檻": threshold, "判定": rule_result,
+                    "子分數（滿分 100）": (
+                        f"{placement * 100:.2f}" if pd.notna(placement)
+                        else "只作門檻" if percentile is None else "未排名"
+                    ),
+                })
+            status = "通過" if code in ranked_by_code else "資料不足" if missing else "未達門檻"
+            reason = "、".join(notes) if notes else "符合所有已選門檻"
+            if status == "資料不足":
+                if selected[0] and pd.isna(raw.get("gvi_raw")):
+                    reason += f"；{raw.get('GVI 資料說明') or '淨值、ROE 或有效價格未提供'}"
+                if selected[1] and pd.isna(raw.get("mo_raw")):
+                    reason += "；未取得至少 50 根有效 K 棒或有效價格"
+                if selected[2] and (pd.isna(raw.get("fcf_raw")) or pd.isna(raw.get("本益成長比(PEG)"))):
+                    if raw.get("QARP 資料說明"):
+                        reason += f"；{raw['QARP 資料說明']}"
+        counts[status] += 1
+        records[code] = {
+            "status": status, "reason": reason, "warnings": warnings, "details": details,
+            "total_score": rating.get("策略評分_num"),
+            "timed_out": any(kind == "逾時" for _, kind in issues.get(code, ())),
+        }
+    return {"records": records, "counts": counts, "total": len(records)}

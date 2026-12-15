@@ -210,6 +210,8 @@ def _render_workbench_market_trend(account, histories=None):
                        dragmode="pan", newshape=dict(line=dict(color="#d04d38", width=2)))
     source = TAIEX_SOURCE if symbol == "^TWII" else "Yahoo Finance 日線"
     st.caption(market_index_caption(closes.index[-1].date(), history.attrs, source=source))
+    if warning := history.attrs.get("quote_warning"):
+        st.warning(warning)
     render_chart_workspace(plot, account["id"], f"index:{symbol}", f"{label} K 線與技術指標")
 
 

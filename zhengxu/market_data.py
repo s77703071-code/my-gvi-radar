@@ -43,13 +43,15 @@ def is_cache_valid(updated_at):
     return (time.time() - float(updated_at)) < CACHE_TTL
 
 
-def fetch_tw_official_pb_pe(ticker):
-    clean_code = ticker.replace(".TW", "").replace(".TWO", "")
-    is_tpex = ".TWO" in ticker
+def fetch_tw_official_pb_pe(ticker, *, report_source_issue=None):
+    clean_code = ticker.removesuffix(".TWO").removesuffix(".TW")
+    is_tpex = ticker.endswith(".TWO")
+    source = "TPEx 本益比／股價淨值比" if is_tpex else "TWSE 本益比／股價淨值比"
     try:
         if is_tpex:
             url = "https://www.tpex.org.tw/web/stock/aftertrading/peratio_analysis/pera_result.php?l=zh-tw&response=json"
             res = requests.get(url, timeout=4)
+            res.raise_for_status()
             data = res.json()
             for row in data.get('aaData', []):
                 if row[0] == clean_code:
@@ -59,14 +61,22 @@ def fetch_tw_official_pb_pe(ticker):
         else:
             url = "https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d?response=json"
             res = requests.get(url, timeout=4)
+            res.raise_for_status()
             data = res.json()
             for row in data.get('data', []):
                 if row[0] == clean_code:
                     pb = float(row[5]) if len(row) > 5 and row[5] not in ['N/A', '-', ''] else None
                     pe = float(row[4]) if len(row) > 4 and row[4] not in ['N/A', '-', ''] else None
                     return pb, pe
-    except Exception as e:
-        st.sidebar.caption(f"TWSE/TPEx API 擷取提醒 ({ticker}): {e}")
+    except Exception as error:
+        kind = "逾時" if isinstance(error, (requests.exceptions.Timeout, TimeoutError)) else "讀取失敗"
+        if report_source_issue is not None:
+            report_source_issue(source, kind)
+        else:
+            st.sidebar.caption(f"{source} 擷取提醒（{ticker}）：{kind}")
+        return None, None
+    if report_source_issue is not None:
+        report_source_issue(source, "來源未提供此代碼的比率")
     return None, None
 
 def _to_number(value):
@@ -1411,7 +1421,7 @@ def load_institutional_top10_consecutive_appearances(investor, snapshot_date, lo
         ).reset_index(drop=True)
     return result
 
-def read_market_snapshot(t, *, stock=None, info=None, report_parse_error=None):
+def read_market_snapshot(t, *, stock=None, info=None, report_parse_error=None, report_source_issue=None):
     """Read the existing price and fundamental inputs without writing the market cache."""
     stock = yf.Ticker(t) if stock is None else stock
     info = (getattr(stock, "info", None) or {}) if info is None else info
@@ -1432,7 +1442,7 @@ def read_market_snapshot(t, *, stock=None, info=None, report_parse_error=None):
 
     # 台股回退機制
     if (".TW" in t or ".TWO" in t) and (book_value is None or roe_val is None):
-        official_pb, official_pe = fetch_tw_official_pb_pe(t)
+        official_pb, official_pe = fetch_tw_official_pb_pe(t, report_source_issue=report_source_issue)
         if (book_value is None or book_value <= 0) and price and official_pb and official_pb > 0:
             book_value = price / official_pb
             bv_source = "TWSE/TPEx PB估算值"
@@ -1521,11 +1531,16 @@ def read_market_snapshot(t, *, stock=None, info=None, report_parse_error=None):
     }
 
 
-def signature_save_to_db(t):
+def signature_save_to_db(t, *, report_source_issue=None):
     try:
-        row = read_market_snapshot(t, report_parse_error=lambda error: st.sidebar.caption(
-            f"美股財報備援解析提醒 [{t}]: {error}"
-        ))
+        row = read_market_snapshot(
+            t, report_source_issue=report_source_issue,
+            report_parse_error=lambda error: (
+                report_source_issue("美股財報備援", "解析失敗")
+                if report_source_issue is not None
+                else st.sidebar.caption(f"美股財報備援解析提醒 [{t}]")
+            ),
+        )
         price = row["close"]
         conn = sqlite3.connect(DB_FILE)
         c = conn.cursor()
@@ -1537,8 +1552,12 @@ def signature_save_to_db(t):
                    row["roe_source"], row["bv_source"], row["updated_at"]))
         conn.commit()
         conn.close()
-    except Exception as e:
-        st.error(f"❌ 數據寫入資料庫失敗 [{t}]: {e}")
+    except Exception as error:
+        kind = "逾時" if isinstance(error, (requests.exceptions.Timeout, TimeoutError)) else "讀取或更新失敗"
+        if report_source_issue is not None:
+            report_source_issue("行情或基本面快取", kind)
+        else:
+            st.error(f"❌ 行情或基本面快取更新失敗 [{t}]")
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -1567,14 +1586,27 @@ def _fetch_market_index_history(symbol, period):
 INDEX_HISTORY_PERIOD = "1mo"
 
 
+INDEX_LARGE_MOVE_PCT = 10.0  # display flag, not an exchange limit
+
+
 def _market_index_history(symbol, period=INDEX_HISTORY_PERIOD):
     key = (symbol, period, "twse-confirmed") if symbol == "^TWII" else (symbol, period)
     cache = st.session_state.setdefault("public_market_index_cache", {})
     previous = cache.get(key)
     history = _fetch_market_index_history(symbol, period)
-    if symbol == "^TWII" and history is not None and history.attrs.get("quote_source") != TAIEX_SOURCE:
-        history = None
-    stale = history is None or (previous is not None and history.index[-1].value < previous.index[-1].value)
+    if symbol == "^TWII":
+        if previous is not None and previous.attrs.get("quote_source") != TAIEX_SOURCE:
+            cache.pop(key, None)
+            previous = None
+        if history is not None and history.attrs.get("quote_source") != TAIEX_SOURCE:
+            history = None
+    prior, latest = _summarize_market_index(previous), _summarize_market_index(history)
+    anomaly = ""
+    stale = latest is None or (prior is not None and latest[-1] < prior[-1])
+    if symbol == "^TWII" and latest is not None and prior is not None:
+        if latest[-1] == prior[-1] and round(latest[0], 2) != round(prior[0], 2):
+            stale = True
+            anomaly = "同一資料日收到不同收盤值，先保留上一次已核對資料。"
     if stale:
         history = previous
     else:
@@ -1583,15 +1615,22 @@ def _market_index_history(symbol, period=INDEX_HISTORY_PERIOD):
         return None
     displayed = history.copy()
     displayed.attrs["quote_stale"] = stale or history.attrs.get("quote_stale", False)
+    visible = _summarize_market_index(displayed)
+    if not anomaly and visible is not None and visible[2] is not None and abs(visible[2]) >= INDEX_LARGE_MOVE_PCT:
+        anomaly = f"與上一筆收盤相比變動 {visible[2]:+.2f}%，幅度較大，請核對交易日與來源。"
+    if anomaly:
+        displayed.attrs["quote_warning"] = anomaly
     return displayed
 
 
 def market_index_caption(trading_day, attrs, *, source, missing_previous=False):
     pieces = [attrs.get("quote_source", source), f"資料日 {trading_day:%Y-%m-%d}"]
     if checked := attrs.get("quote_retrieved_at"):
-        pieces.append(f"取得 {checked:%m/%d %H:%M}（台北）")
+        pieces.append(f"取得 {checked:%Y-%m-%d %H:%M}（台北）")
+    else:
+        pieces.append("取得時間未記錄")
     if attrs.get("quote_stale"):
-        pieces.append("未更新，沿用最後已核對資料")
+        pieces.append("未更新，沿用上一次可用資料")
     if missing_previous:
         pieces.append("缺前期資料")
     return " · ".join(pieces)
@@ -1663,6 +1702,8 @@ def _render_market_overview(compact=False, *, histories=None):
             st.metric(label if compact else f"{label} ({symbol})", f"{value:,.2f}", delta, help=description)
             source = TAIEX_SOURCE if symbol == "^TWII" else "Yahoo Finance 日線"
             st.caption(market_index_caption(trading_day, attrs, source=source, missing_previous=change is None))
+            if warning := attrs.get("quote_warning"):
+                st.warning(warning)
     return snapshots
 
 
@@ -1704,7 +1745,8 @@ def calculate_chip_and_backtest(ticker_name, df, timeframe_name):
     if df.index.tz is not None: df.index = df.index.tz_localize(None)
     df = df.dropna(subset=['Close', 'Low', 'Volume']).copy()
 
-    if df.empty or len(df) < 5: return df, "盤後快取中", 0.0
+    if df.empty or len(df) < 5:
+        return df, "資料不足（至少 5 根有效 K 棒）", None
 
     closes = df['Close'].astype(float).to_numpy().flatten()
     vols = df['Volume'].astype(float).to_numpy().flatten()
@@ -1727,12 +1769,16 @@ def calculate_chip_and_backtest(ticker_name, df, timeframe_name):
     latest_val = float(df['價量動能估算'].to_numpy().flatten()[-1])
 
     count = 0
-    if len(diff_values) > 0:
+    if not len(diff_values):
+        status = "前一根分數不足"
+    elif np.isclose(diff_values[-1], 0.0, rtol=0.0, atol=1e-12):
+        status = "較前一根持平"
+    else:
         is_positive = diff_values[-1] > 0
         for val in reversed(diff_values):
-            if (val > 0) == is_positive and val != 0: count += 1
-            else: break
-        status = f"🔥 連續 {count} 根上升" if is_positive else f"📉 連續 {count} 根下降"
-    else: status = "🔄 區間震盪"
-
-    return df, f"{latest_val:+.2f}% ({status})", latest_val
+            if np.isclose(val, 0.0, rtol=0.0, atol=1e-12) or (val > 0) != is_positive:
+                break
+            count += 1
+        status = f"分數連續 {count} 根{'上升' if is_positive else '下降'}"
+    boundary = "；已達顯示上限" if latest_val >= 6.0 else "；已達顯示下限" if latest_val <= -6.0 else ""
+    return df, f"{latest_val:+.2f} 分（{status}{boundary}）", latest_val
