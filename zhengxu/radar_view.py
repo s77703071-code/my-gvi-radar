@@ -39,6 +39,7 @@ from .market_data import (
     STOCK_NAME_MAP,
     TRADER_WATCHLIST_DEFAULTS,
     calculate_chip_and_backtest,
+    canonical_watch_symbol,
     is_cache_valid,
     legacy_gvi_inputs,
     signature_save_to_db,
@@ -211,7 +212,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
     with watch_tab:
         render_radar_watches(account)
         st.markdown("#### ✍️ 操盤手自訂觀察代碼掃描區")
-        st.caption("每個欄位輸入一檔股票代碼。台股上市請加 .TW、上櫃請加 .TWO；美股輸入代碼即可。下方掃描結果沿用台股／美股核心池的明細欄位與策略評分方式。")
+        st.caption("每格輸入一檔。內建名單能確認市場的台股可輸入裸代碼；其他台股請輸入 .TW 或 .TWO，美股直接輸入代碼。下方掃描結果沿用台股／美股核心池的明細欄位與策略評分方式。")
         watch_defaults = TRADER_WATCHLIST_DEFAULTS
         saved_watch_codes = list(st.session_state.get("trader_watchlist_values", watch_defaults))
         sync_watch_widgets = bool(st.session_state.pop("trader_watchlist_sync_needed", False))
@@ -229,11 +230,12 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
                     placeholder="例如 2330.TW 或 NVDA",
                     key=f"trader_watch_ticker_{watch_index + 1}",
                 ).strip().upper()
-            if watch_code:
-                if watch_code in custom_scan_list:
-                    duplicate_watch_codes.append(watch_code)
+            ticker = canonical_watch_symbol(watch_code)
+            if ticker:
+                if ticker in custom_scan_list:
+                    duplicate_watch_codes.append(ticker)
                 else:
-                    custom_scan_list.append(watch_code)
+                    custom_scan_list.append(ticker)
         st.session_state["trader_watchlist_values"] = [
             str(st.session_state.get(f"trader_watch_ticker_{index + 1}", watch_defaults[index])).strip().upper()
             for index in range(12)

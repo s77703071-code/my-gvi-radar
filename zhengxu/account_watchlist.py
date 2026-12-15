@@ -6,7 +6,7 @@ import re
 import streamlit as st
 
 from .foundation import AccountScope, ServiceReadError, feature_enabled
-from .market_data import AUTO_TW_UNIVERSE, AUTO_US_UNIVERSE, STOCK_NAME_MAP, TRADER_WATCHLIST_DEFAULTS
+from .market_data import AUTO_TW_UNIVERSE, AUTO_US_UNIVERSE, STOCK_NAME_MAP, TRADER_WATCHLIST_DEFAULTS, canonical_watch_symbol
 from .simulation_api import request_simulation_rpc
 
 _STATE = "trader_watchlist_cloud_state"
@@ -29,8 +29,18 @@ def normalize_codes(values):
     return tuple(result)
 
 
+def canonical_watchlist_slots(values):
+    seen = set()
+    result = []
+    for raw in normalize_codes(values):
+        symbol = canonical_watch_symbol(raw)
+        result.append(symbol if symbol not in seen else "")
+        seen.add(symbol)
+    return tuple(result)
+
+
 def unique_watchlist_codes(codes):
-    return tuple(dict.fromkeys(code for code in codes if code))
+    return tuple(dict.fromkeys(symbol for code in codes if (symbol := canonical_watch_symbol(code))))
 
 
 def _watchlist_confirmation(state, codes):
@@ -55,7 +65,7 @@ def read_watchlist(account, *, rpc=request_simulation_rpc):
 
 
 def save_watchlist(account, values, revision, *, rpc=request_simulation_rpc):
-    codes = normalize_codes(values)
+    codes = canonical_watchlist_slots(values)
     receipt = rpc(account, "gvi_save_account_watchlist", {
         "p_codes": list(codes), "p_revision": revision,
     })
@@ -101,8 +111,14 @@ def watchlist_description():
         return "與三雷達共用；這個帳號尚未啟用雲端自選股，本次編輯登出不保留。"
     if state["revision"] is None:
         return "雲端清單暫讀不到，顯示本次草稿或預設代碼。"
-    if tuple(st.session_state.get(_CODES, ())) != state["saved"]:
-        return "與三雷達共用；目前有尚未儲存的變更。"
+    draft = tuple(st.session_state.get(_CODES, ()))
+    if draft != state["saved"]:
+        try:
+            equivalent = canonical_watchlist_slots(draft) == state["saved"]
+        except ValueError:
+            equivalent = False
+        if not equivalent:
+            return "與三雷達共用；目前有尚未儲存的變更。"
     return "與三雷達共用；已儲存的自選股會在重新登入後載入。"
 
 
@@ -113,15 +129,21 @@ def render_watchlist_save(account, codes):
         return
     if state["notice"]:
         st.warning(state["notice"])
+    if state.pop("saved_normalization", False):
+        st.success("自選股已儲存到帳號，已統一並去重代碼。")
     if state["revision"] is None:
         st.button("重新載入雲端清單（會以雲端內容取代草稿）",
                   key="trader_watchlist_reload", on_click=_reload, args=(account,))
         return
     try:
-        codes = normalize_codes(codes)
+        raw_codes = normalize_codes(codes)
+        codes = canonical_watchlist_slots(raw_codes)
     except ValueError as error:
         st.warning(f"草稿尚不能儲存：{error}")
         return
+    aliases = tuple(dict.fromkeys(code for code in raw_codes if code != canonical_watch_symbol(code)))
+    if aliases:
+        st.caption("辨識為同一標的：" + "、".join(f"{code} → {canonical_watch_symbol(code)}" for code in aliases))
     draft_count = len(unique_watchlist_codes(codes))
     saved_count = len(unique_watchlist_codes(state["saved"]))
     if state["revision"] == 0:
@@ -159,4 +181,9 @@ def render_watchlist_save(account, codes):
             st.rerun()
         else:
             state["revision"], state["saved"] = saved
+            st.session_state[_CODES] = list(state["saved"])
+            if raw_codes != state["saved"]:
+                st.session_state[_SYNC] = True
+                state["saved_normalization"] = True
+                st.rerun()
             st.success("自選股已儲存到帳號。")

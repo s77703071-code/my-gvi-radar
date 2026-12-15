@@ -94,7 +94,7 @@ class MobileRouteAndChartTests(unittest.TestCase):
             self.assertEqual(app.text[0].value, "last_valid")
 
     def test_ambiguous_catalog_matches_do_not_guess(self):
-        with patch.dict(workbench.STOCK_NAME_MAP, {"9999.TW": "樣本一", "9999.TWO": "樣本二"}):
+        with patch.dict("zhengxu.market_data.STOCK_NAME_MAP", {"9999.TW": "樣本一", "9999.TWO": "樣本二"}):
             symbol, error = workbench._stock_search_lookup("9999")
             self.assertIsNone(symbol)
             self.assertIn("無法從內建清單唯一確認", error)
