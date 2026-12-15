@@ -296,7 +296,7 @@ def render_official_close(ticker, account=None):
     quote = official_close_market_quote(ticker, close, error)
     if quote.status is QuoteStatus.UNAVAILABLE:
         st.info(f"正式收盤價資料暫缺 · {quote.source} · {error or '等待發布'}")
-        return
+        return quote
     st.metric(f"{ticker} 正式收盤價", f"NT$ {quote.price:,.2f}")
     observed = quote.retrieved_at.astimezone(TAIPEI)
     st.caption(f"{quote.source} · 交易日 {quote.as_of:%Y-%m-%d} · "
@@ -305,3 +305,4 @@ def render_official_close(ticker, account=None):
         st.warning(f"{error}。顯示最後有效收盤價。")
     elif quote.as_of < now.date():
         st.caption("顯示已取得的最近盤後資料，請以交易日辨識。")
+    return quote

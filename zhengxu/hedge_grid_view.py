@@ -670,6 +670,8 @@ def render_hedge_grid(account, selected_stock, *, read_ledger=None):
                        if evidence is None else evidence.archive)
         except HedgeGridHistoryUnavailable as error:
             st.warning(str(error))
+            st.caption("對沖使用所選區間可核對的歷史日線；診斷頁的單一正式收盤價不能代替整根日 K。"
+                       "缺日線時不補造或默默改用前一天。")
             if not price_only:
                 st.info("若交易日價格完整，可勾選「略過公司事件，僅做價格試算」後重跑。")
             return
@@ -684,6 +686,8 @@ def render_hedge_grid(account, selected_stock, *, read_ledger=None):
         st.caption(f"本次執行：{saved.history.primary}／{saved.history.hedge} · "
                    f"{ran_start:%Y-%m-%d} 至 {ran_end:%Y-%m-%d} · "
                    f"本金 {ran_plan.total:,.2f} · 避險預留 {ran_plan.reserve:,.2f}。")
+        st.caption(f"樣本外最後計算日 {saved.result.sessions[-1]:%Y-%m-%d} · "
+                   f"基礎來源：{saved.history.source}。交易所補入的日線另列於資料來源。")
         evidence = saved.evidence
         if saved.source_error:
             st.warning(f"{saved.source_error} 顯示同條件上次核對成功的歷史研究，請重新執行以更新。")

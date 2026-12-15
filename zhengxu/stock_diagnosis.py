@@ -52,7 +52,7 @@ from .research_quality import RadarEvidence, build_research_evidence, compose_re
 from .stock_news import audit_stock_news, capture_stock_news, news_report, remove_model_links
 from .research_strategy_evidence import json_bytes
 from .official_close import render_official_close
-from .chart_quotes import chart_time_label, load_chart_market_quote
+from .chart_quotes import chart_time_label, displayed_chart_quote, load_chart_market_quote, official_daily_chart_gap
 from .quote_contract import QuoteStatus
 from .storage import (
     CACHE_TTL,
@@ -157,8 +157,7 @@ def render_stock_diagnosis(
     grid_advice_metrics = None
     df_chart = None
     if selected_stock:
-        if show_official_close:
-            render_official_close(selected_stock, auth_user)
+        official_quote = render_official_close(selected_stock, auth_user) if show_official_close else None
         try:
             conn = sqlite3.connect(DB_FILE)
             c = conn.cursor()
@@ -195,6 +194,10 @@ def render_stock_diagnosis(
 
             df_chart, quote = load_chart_market_quote(selected_stock, cfg)
             if df_chart is not None:
+                risk_history = df_chart.copy(deep=False)
+                df_chart, chip_status_text, _ = calculate_chip_and_backtest(selected_stock, df_chart, selected_tf)
+            if df_chart is not None and not df_chart.empty:
+                quote = displayed_chart_quote(quote, df_chart, cfg["i"])
                 quote_failed = quote.status is QuoteStatus.LAST_VALID
                 if quote_failed:
                     st.warning(f"{quote.source} 行情未更新，以下沿用此標的與週期最後有效資料。")
@@ -204,9 +207,10 @@ def render_stock_diagnosis(
                 else:
                     quote_caption = f"{quote.source} · " + chart_time_label(quote.as_of, cfg["i"], selected_stock)
                 st.caption(quote_caption)
-                risk_history = df_chart.copy(deep=False)
-                df_chart, chip_status_text, _ = calculate_chip_and_backtest(selected_stock, df_chart, selected_tf)
                 df_chart.attrs["quote_caption"] = quote_caption + (" · 未更新，沿用最後有效資料" if quote_failed else "")
+                if gap := official_daily_chart_gap(official_quote, quote, cfg["i"]):
+                    st.warning(gap)
+                    df_chart.attrs["quote_gap"] = gap
 
                 # 📅 日期格式適應性調整
                 if "分鐘" in selected_tf:

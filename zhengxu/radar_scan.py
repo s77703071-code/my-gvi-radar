@@ -76,7 +76,8 @@ def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, inf
         gvi=gvi, momentum=momentum, fcf_yield=yield_pct, peg=peg, now=now,
     )
     dates = f"{closes.index[-1]:%Y-%m-%d %H:%M}" if len(closes) else "待核對"
-    price_basis = f"週期結束日 {closes.index[-1]:%Y-%m-%d}" if len(closes) else "快取價格（週期資料不足）"
+    price_basis = ("Yahoo Finance K 棒收盤（非正式收盤卡）" if len(closes)
+                   else "本機快取價格（K 棒未取得，行情日期待核對）")
     if price is None:
         price_basis = "缺有效價格"
     evidence = capture_radar(symbol,timeframe,dates,chosen,(gvi,momentum,yield_pct,peg),findings,previous)
