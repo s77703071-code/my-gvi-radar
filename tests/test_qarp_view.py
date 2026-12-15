@@ -36,7 +36,7 @@ class QarpViewTest(TestCase):
         self.assertFalse(app.exception)
         app.checkbox(key="strat_gvi_check").uncheck()
         app.checkbox(key="strat_qarp_check").check()
-        button = next(w for w in app.button if "全台股核心池" in w.label)
+        button = next(w for w in app.button if "掃描台股核心名單" in w.label)
         button.click().run()
         for run in (app, app.run()):
             self.assertFalse(run.exception)
@@ -53,3 +53,20 @@ class QarpViewTest(TestCase):
             self.assertEqual(dict(zip(audit["代碼"], audit["狀態"])), {
                 "2603.TW": "未達門檻", "2207.TW": "資料不足",
             })
+
+
+    def test_changing_selected_factor_hides_previous_result_until_scanned(self):
+        app = AppTest.from_string(SCANNER).run()
+        app.checkbox(key="strat_gvi_check").uncheck()
+        app.checkbox(key="strat_qarp_check").check()
+        next(w for w in app.button if "掃描台股核心名單" in w.label).click().run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("掃描母體（去重） 2 檔" in w.value for w in app.caption))
+        app.checkbox(key="strat_gvi_check").check().run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("不顯示舊結果或舊證據" in w.value for w in app.info))
+        self.assertFalse(any("掃描母體（去重） 2 檔" in w.value for w in app.caption))
+        next(w for w in app.button if "掃描台股核心名單" in w.label).click().run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("掃描母體（去重） 2 檔" in w.value for w in app.caption))
+        self.assertFalse(any("不顯示舊結果或舊證據" in w.value for w in app.info))

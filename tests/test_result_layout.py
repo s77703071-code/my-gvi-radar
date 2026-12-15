@@ -32,7 +32,7 @@ class ResultLayoutTests(TestCase):
         self.assertFalse(app.exception)
         app.checkbox(key="strat_gvi_check").uncheck()
         app.checkbox(key="strat_qarp_check").check()
-        next(w for w in app.button if "全台股核心池" in w.label).click().run()
+        next(w for w in app.button if "掃描台股核心名單" in w.label).click().run()
         self.assertFalse(app.exception)
         self.assertEqual(app.radio(key="stock_screen_results_layout").value, "重點卡片")
         self.assertIn("2603.TW", app.selectbox(key="stock_screen_result_card:1").options[0])
@@ -45,7 +45,7 @@ class ResultLayoutTests(TestCase):
         self.assertEqual(table["股票代碼"].tolist(), ["2603.TW"])
         self.assertEqual(table["行情日期"].tolist(), ["2026-12-14"])
         app.radio(key="stock_screen_results_layout").set_value("重點卡片").run()
-        next(w for w in app.button if "全台股核心池" in w.label).click().run()
+        next(w for w in app.button if "掃描台股核心名單" in w.label).click().run()
         self.assertFalse(app.exception)
         self.assertEqual(app.selectbox(key="stock_screen_result_card:2").value, 0)
 

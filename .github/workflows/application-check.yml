@@ -6,6 +6,8 @@ on:
       - ".github/workflows/application-check.yml"
       - "**/*.py"
       - "requirements.txt"
+      - "sql/**"
+      - "tests/sql/**"
   workflow_dispatch:
 
 permissions:
@@ -25,3 +27,7 @@ jobs:
       - run: python -m pip install -r requirements.txt pytest==9.2.0
       - run: python -m compileall -q app.py preview.py local_ai_runner.py zhengxu
       - run: python -m pytest -q
+      - name: Verify account SQL privileges in a fresh in-memory database
+        run: |
+          npm ci --prefix tests/sql/deps --ignore-scripts --no-audit --no-fund
+          NODE_PATH="$(pwd)/tests/sql/deps/node_modules" node tests/sql/account_rpc_isolation.cjs

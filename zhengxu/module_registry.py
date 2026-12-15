@@ -3,6 +3,15 @@
 from types import MappingProxyType
 
 
+# Keep the route identifier compatible with stored in-session selections.
+RADAR = "🚀 華爾街機構級三核心策略雷達"
+RADAR_DISPLAY_NAME = "🚀 三核心策略雷達"
+
+
+def module_display_name(module):
+    return RADAR_DISPLAY_NAME if module == RADAR else module
+
+
 # Entries with the same category stay together while preserving the
 # module names used by session state and page dispatch.
 MODULE_GROUPS = MappingProxyType({
@@ -13,7 +22,7 @@ MODULE_GROUPS = MappingProxyType({
     "🧪 技術指標自訂策略回測": "⚖️ 策略與回測",
     "💸 配息複利策略": "⚖️ 策略與回測",
     "🧠 智慧型雙策略網格系統": "⚖️ 策略與回測",
-    "🚀 華爾街機構級三核心策略雷達": "🏦 選股與市場掃描",
+    RADAR: "🏦 選股與市場掃描",
     "🏦 台股三大法人獨立選股策略": "🏦 選股與市場掃描",
     "📊 當日全市場三大法人佔股本比 Top 10": "🏦 選股與市場掃描",
     "🧭 投資組合理財": "🧭 投資組合",
@@ -24,7 +33,6 @@ GRID_WORKSPACE = "🧰 智慧網格交易"
 GRID_GENERATOR = "🤖 網格自動生成器"
 GRID_COMPARE = "⚖️ 網格／持有／定期定額比較"
 PORTFOLIO = "🧭 投資組合理財"
-RADAR = "🚀 華爾街機構級三核心策略雷達"
 BACKTEST = "🧪 技術指標自訂策略回測"
 GRID_PAGES = (GRID_GENERATOR, GRID_COMPARE, DUAL_GRID_MODULE)
 GRID_PAGE_KEY = "workbench_grid_page"

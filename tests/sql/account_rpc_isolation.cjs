@@ -1,4 +1,6 @@
-// Run from the repository root using @electric-sql/pglite installed locally.
+// From the repository root:
+// npm ci --prefix tests/sql/deps --ignore-scripts
+// NODE_PATH="$(pwd)/tests/sql/deps/node_modules" node tests/sql/account_rpc_isolation.cjs
 // This always opens a fresh in-memory database and cannot connect to a remote DB.
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');

@@ -45,41 +45,47 @@ def is_cache_valid(updated_at):
     return (time.time() - float(updated_at)) < CACHE_TTL
 
 
-def fetch_tw_official_pb_pe(ticker, *, report_source_issue=None):
-    clean_code = ticker.removesuffix(".TWO").removesuffix(".TW")
-    is_tpex = ticker.endswith(".TWO")
-    source = "TPEx 本益比／股價淨值比" if is_tpex else "TWSE 本益比／股價淨值比"
+def legacy_gvi_inputs(bv_source, roe_source):
+    """The old positional TWSE/TPEx parser could misread either ratio."""
+    return (
+        isinstance(bv_source, str) and bv_source == "TWSE/TPEx PB估算值",
+        isinstance(roe_source, str) and roe_source == "TWSE/TPEx PB/PE代理值",
+    )
+
+
+def fetch_tw_official_pb_pe(ticker, *, day=None, report_source_issue=None, include_close=False):
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    from .taiwan_valuation_history import TWSE, TPEX, parse_historical_valuations
+
+    otc = ticker.endswith(".TWO")
+    source = "TPEx 本益比／股價淨值比" if otc else "TWSE 本益比／股價淨值比"
+    now = datetime.now(timezone.utc)
+    day = day or now.astimezone(ZoneInfo("Asia/Taipei")).date()
+    endpoint, params = (
+        (TPEX, {"date": day.strftime("%Y/%m/%d"), "cate": "", "response": "json"}) if otc
+        else (TWSE, {"date": day.strftime("%Y%m%d"), "selectType": "ALL", "response": "json"})
+    )
+    values = (None, None, None)
     try:
-        if is_tpex:
-            url = "https://www.tpex.org.tw/web/stock/aftertrading/peratio_analysis/pera_result.php?l=zh-tw&response=json"
-            res = requests.get(url, timeout=4)
-            res.raise_for_status()
-            data = res.json()
-            for row in data.get('aaData', []):
-                if row[0] == clean_code:
-                    pb = float(row[5]) if len(row) > 5 and row[5] not in ['N/A', '-', ''] else None
-                    pe = float(row[2]) if len(row) > 2 and row[2] not in ['N/A', '-', ''] else None
-                    return pb, pe
-        else:
-            url = "https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d?response=json"
-            res = requests.get(url, timeout=4)
-            res.raise_for_status()
-            data = res.json()
-            for row in data.get('data', []):
-                if row[0] == clean_code:
-                    pb = float(row[5]) if len(row) > 5 and row[5] not in ['N/A', '-', ''] else None
-                    pe = float(row[4]) if len(row) > 4 and row[4] not in ['N/A', '-', ''] else None
-                    return pb, pe
+        response = requests.get(endpoint, params=params, timeout=4, allow_redirects=False)
+        if response.status_code != 200:
+            raise ValueError("估值報表無法核對")
+        found = parse_historical_valuations(
+            response.json(), day, (ticker,), source_url=endpoint, observed_at=now,
+        ).get(ticker)
+        if found is not None:
+            values = tuple(float(v) if v is not None else None for v in (found.pb, found.pe, found.close_twd))
+        elif report_source_issue is not None:
+            report_source_issue(source, "來源未提供此代碼的比率")
     except Exception as error:
-        kind = "逾時" if isinstance(error, (requests.exceptions.Timeout, TimeoutError)) else "讀取失敗"
+        kind = "逾時" if isinstance(error, (requests.exceptions.Timeout, TimeoutError)) else "讀取或格式核對失敗"
         if report_source_issue is not None:
             report_source_issue(source, kind)
         else:
             st.sidebar.caption(f"{source} 擷取提醒（{ticker}）：{kind}")
-        return None, None
-    if report_source_issue is not None:
-        report_source_issue(source, "來源未提供此代碼的比率")
-    return None, None
+    return values if include_close else values[:2]
+
 
 def _to_number(value):
     """Parse TWSE/TPEx comma-formatted numbers without turning missing values into zero."""
@@ -1459,31 +1465,56 @@ def load_institutional_top10_consecutive_appearances(investor, snapshot_date, lo
 def read_market_snapshot(t, *, stock=None, info=None, report_parse_error=None, report_source_issue=None):
     """Read the existing price and fundamental inputs without writing the market cache."""
     stock = yf.Ticker(t) if stock is None else stock
-    info = (getattr(stock, "info", None) or {}) if info is None else info
-
-    p_raw = info.get('currentPrice') or info.get('previousClose')
-    if not p_raw:
-        hist = stock.history(period="5d")
-        if not hist.empty:
-            p_raw = float(hist['Close'].iloc[-1])
-    price = float(p_raw) if (p_raw and float(p_raw) > 0) else None
-
-    book_value = info.get('bookValue')
-    bv_source = "yfinance 最新財報" if (book_value is not None and not np.isnan(book_value) and book_value > 0) else None
-
-    raw_roe = info.get('returnOnEquity')
-    roe_val = parse_roe(raw_roe)
+    if info is None:
+        try:
+            info = stock.info or {}
+        except Exception as error:
+            info = {}
+            if report_source_issue is not None:
+                report_source_issue("Yahoo Finance 公司資料", "逾時" if isinstance(
+                    error, (requests.exceptions.Timeout, TimeoutError)) else "讀取失敗")
+    price_candidates = map(_finite_number, (info.get("currentPrice"), info.get("previousClose")))
+    price = next((value for value in price_candidates if value is not None and value > 0), None)
+    book_value = _finite_number(info.get("bookValue"))
+    if book_value is not None and book_value <= 0:
+        book_value = None
+    bv_source = "yfinance 最新財報" if book_value is not None else None
+    roe_val = parse_roe(info.get("returnOnEquity"))
     roe_source = "yfinance 最新財報" if roe_val is not None else None
 
-    # 台股回退機制
-    if (".TW" in t or ".TWO" in t) and (book_value is None or roe_val is None):
-        official_pb, official_pe = fetch_tw_official_pb_pe(t, report_source_issue=report_source_issue)
-        if (book_value is None or book_value <= 0) and price and official_pb and official_pb > 0:
-            book_value = price / official_pb
-            bv_source = "TWSE/TPEx PB估算值"
+    needs_tw_backup = t.endswith((".TW", ".TWO")) and (book_value is None or roe_val is None)
+    history_day = historical_close = None
+    if price is None or needs_tw_backup:
+        try:
+            hist = stock.history(period="5d", auto_adjust=False)
+            if isinstance(hist.index, pd.DatetimeIndex) and "Close" in hist and not hist.empty:
+                closes = pd.to_numeric(hist["Close"], errors="coerce").sort_index()
+                closes = closes.loc[closes.index.notna() & np.isfinite(closes) & (closes > 0)]
+                if not closes.empty:
+                    stamp = closes.index[-1]
+                    history_day = (stamp.tz_convert("Asia/Taipei") if stamp.tzinfo and needs_tw_backup else stamp).date()
+                    historical_close = float(closes.iloc[-1])
+        except Exception:
+            if report_source_issue is not None:
+                report_source_issue("Yahoo Finance 歷史收盤", "讀取失敗")
+        if price is None:
+            price = historical_close
+
+    if needs_tw_backup:
+        official_pb, official_pe, official_close = fetch_tw_official_pb_pe(
+            t, day=history_day, include_close=True, report_source_issue=report_source_issue,
+        )
+        # If the report has no own close (e.g. TPEx), the unadjusted history used
+        # to request the exact same report date is the only allowed denominator.
+        compatible_close = official_close if official_close is not None and official_close > 0 else historical_close
+        if price is None:
+            price = compatible_close
+        if book_value is None and compatible_close and official_pb and official_pb > 0:
+            book_value = compatible_close / official_pb
+            bv_source = "TWSE/TPEx 同資料日收盤與 PB 估算值"
         if roe_val is None and official_pe and official_pe > 0 and official_pb and official_pb > 0:
             roe_val = parse_roe(official_pb / official_pe)
-            roe_source = "TWSE/TPEx PB/PE代理值"
+            roe_source = "TWSE/TPEx 同資料日 PB/PE代理值"
 
     # 美股/其他市場彈性回退機制 (1Q -> 半年 -> 1年)
     if (".TW" not in t and ".TWO" not in t) and (book_value is None or roe_val is None):
@@ -1555,8 +1586,8 @@ def read_market_snapshot(t, *, stock=None, info=None, report_parse_error=None, r
 
     gvi = calculate_gvi(price, bv_val, roe_val) if (price and price > 0 and bv_val and bv_val > 0 and roe_val is not None) else None
 
-    mcap = info.get('marketCap')
-    mcap_val = float(mcap) if (mcap and float(mcap) > 0) else None
+    mcap = _finite_number(info.get("marketCap"))
+    mcap_val = mcap if mcap is not None and mcap > 0 else None
     shares_val = (mcap_val / price) if (mcap_val and price and price > 0) else None
     updated_at = int(time.time())
 

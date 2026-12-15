@@ -969,7 +969,7 @@ def _render_portfolio_pilot(account, *, open_chart):
     except RuntimeError:
         read_only = True
     if read_only:
-        st.caption("目前為唯讀模式，可查閱與匯出已儲存的資料。")
+        st.caption("目前投資帳本為唯讀，可查閱與匯出已儲存的資料。私人研究備註另存，不會變更帳本。")
 
     scope = f"portfolio_cloud_{account['id']}"
     sections = ["持倉", "歷史快照"]

@@ -28,3 +28,6 @@ venv/
 .ruff_cache/
 .coverage
 htmlcov/
+
+# Isolated SQL test dependencies
+/tests/sql/deps/node_modules/
