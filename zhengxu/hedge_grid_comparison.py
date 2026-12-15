@@ -35,6 +35,10 @@ class GridComparisonPath:
     fills: tuple[GridResearchFill, ...] = ()
     ending_basket_exposure: Decimal = ZERO
     ending_basket_hedge_exposure: Decimal = ZERO
+    ending_cash: Decimal | None = None
+    ending_main_shares: Decimal | None = None
+    ending_hedge_shares: Decimal | None = None
+    ending_basket_shares: tuple[tuple[str, Decimal], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -67,7 +71,7 @@ class GridPortfolioAllocation:
 
 
 def _marks_path(strategy, marks, reserve=ZERO, hedge_marks=(), *, fills=(), hedge_symbol="",
-                basket_exposures=(ZERO, ZERO)):
+                basket_exposures=(ZERO, ZERO), basket_shares=()):
     if hedge_marks:
         equity = tuple(mark.equity for mark in hedge_marks)
         invested = tuple(main.exposure + overlay.hedge_market_value
@@ -85,9 +89,13 @@ def _marks_path(strategy, marks, reserve=ZERO, hedge_marks=(), *, fills=(), hedg
         hedge_pnl = hedge_cost = ZERO
     last = marks[-1]
     income = last.distribution_income + (hedge_marks[-1].hedge_distribution_income if hedge_marks else ZERO)
+    overlay = hedge_marks[-1] if hedge_marks else None
+    terminal_cash = None if last.cash is None else last.cash + reserve + (overlay.hedge_cash if overlay else ZERO)
+    terminal_hedge_shares = overlay.hedge_shares if overlay else ZERO
     return GridComparisonPath(strategy, equity, invested, last.realized, last.unrealized,
                               hedge_pnl, income, last.costs + hedge_cost, hedge_marks,
-                              tuple(sorted(fills,key=lambda item:item.session)), *basket_exposures)
+                              tuple(sorted(fills,key=lambda item:item.session)), *basket_exposures,
+                              terminal_cash,last.shares,terminal_hedge_shares,basket_shares)
 
 
 def _buy_hold_marks(prices, distributions, initial, cost, symbol, *, sleeve="main"):
@@ -134,6 +142,7 @@ def _portfolio_marks(allocation, close, distributions, sessions, capital, rates,
     marks_by_holding = [grid_result[2]["grid_marks"]]
     fills = list(grid_result[2]["grid_fills"])
     closing_holdings = {}
+    closing_shares = {}
     remainder = passive_capital
     for symbol,weight in allocation.weights.items():
         budget = passive_capital * Decimal(str(weight))
@@ -142,15 +151,18 @@ def _portfolio_marks(allocation, close, distributions, sessions, capital, rates,
                                               symbol,sleeve="basket")
         marks_by_holding.append(marks)
         closing_holdings[symbol] = marks[-1].exposure
+        closing_shares[symbol] = marks[-1].shares
         fills.extend(holding_fills)
     marks = tuple(GridInventoryMark(
         sum(mark.equity for mark in group) + remainder, sum(mark.exposure for mark in group),
         sum(mark.realized for mark in group), sum(mark.unrealized for mark in group),
-        sum(mark.costs for mark in group), ZERO, sum(mark.distribution_income for mark in group),
+        sum(mark.costs for mark in group), group[0].shares, sum(mark.distribution_income for mark in group),
+        (sum(mark.cash for mark in group) + remainder if all(mark.cash is not None for mark in group) else None),
     ) for group in zip(*marks_by_holding,strict=True))
     other_exposure = sum((value for symbol,value in closing_holdings.items()
                           if symbol not in (grid_plan.symbol, hedge_symbol)), ZERO)
-    return marks,signal,tuple(fills),(other_exposure, closing_holdings.get(hedge_symbol, ZERO))
+    return (marks,signal,tuple(fills),(other_exposure, closing_holdings.get(hedge_symbol, ZERO)),
+            tuple(closing_shares.items()))
 
 
 def compare_hedge_grid(frame, hedge_close, grid_plan, hedge_plan, costs, *, extra_mode=None,
@@ -169,7 +181,7 @@ def compare_hedge_grid(frame, hedge_close, grid_plan, hedge_plan, costs, *, extr
     distributions = (_validated_prices(frame["Dividends"], dates, "主要標的分配", allow_zero=True)
                      if "Dividends" in frame else None)
     hedge_close = _validated_prices(hedge_close, dates, "避險標的收盤價")
-    (_, _, capital, reserve, _), primary_capital, _ = grid_funding_rules(hedge_plan)
+    (_, _, capital, reserve, _), primary_capital, idle_cash = grid_funding_rules(hedge_plan)
     independent = hedge_plan.primary_budget is not None
     reserved_cash = capital - primary_capital if independent else reserve
     rates = tuple(ledger_number(rate) for rate in costs)
@@ -204,21 +216,22 @@ def compare_hedge_grid(frame, hedge_close, grid_plan, hedge_plan, costs, *, extr
                                    evaluation_start=sessions[0], signal_value=total_return_price(close, distributions),
                                    market_close=market_close, hedge_distributions=hedge_distributions,
                                    observe_configured_modes=observe_configured_modes)
-        paths.append(_marks_path(f"hedge_{mode}",dual_marks,hedge_marks=overlay.marks,fills=dual_fills,
+        paths.append(_marks_path(f"hedge_{mode}",dual_marks,idle_cash,hedge_marks=overlay.marks,fills=dual_fills,
                                  hedge_symbol=hedge_symbol))
     if extra_mode == "portfolio":
         if not isinstance(portfolio_allocation,GridPortfolioAllocation):
             raise ValueError("投資組合模式需要歷史持倉與網格資金配置。")
-        marks,signal,fills,basket_exposures = _portfolio_marks(
+        marks,signal,fills,basket_exposures,basket_shares = _portfolio_marks(
             portfolio_allocation,close,distributions,sessions,primary_capital,(fee,tax,slip),grid_plan,hedge_symbol,
         )
         equity,exposure = _valued_marks(marks,dates,sessions,primary_capital)
         overlay = study_hedge_grid(replace(hedge_plan,mode="portfolio"),equity,exposure,hedge_close,
                                    evaluation_start=sessions[0],portfolio_basis=(signal,exposure),
                                    hedge_distributions=hedge_distributions)
-        paths.extend((_marks_path("portfolio_unhedged",marks,reserved_cash,fills=fills,basket_exposures=basket_exposures),
-                      _marks_path("hedge_portfolio",marks,hedge_marks=overlay.marks,fills=fills,
-                                  hedge_symbol=hedge_symbol,basket_exposures=basket_exposures)))
+        paths.extend((_marks_path("portfolio_unhedged",marks,reserved_cash,fills=fills,
+                                  basket_exposures=basket_exposures,basket_shares=basket_shares),
+                      _marks_path("hedge_portfolio",marks,idle_cash,hedge_marks=overlay.marks,fills=fills,
+                                  hedge_symbol=hedge_symbol,basket_exposures=basket_exposures,basket_shares=basket_shares)))
     dual_levels = (dual_evidence["lower"], dual_evidence["upper"], grid_plan.count)
     return GridComparison(capital, dates[0], dates[CALIBRATION_SESSIONS - 1], sessions, tuple(paths),
                           fixed.plan, dual_levels, primary_budget=primary_capital if independent else None,

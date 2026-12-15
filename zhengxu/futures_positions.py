@@ -126,8 +126,8 @@ def render_taifex_positions():
     contracts.extend(sorted(available.difference(PRIORITY_CONTRACTS)))
     contract = st.selectbox("期貨契約", contracts, key="taifex_institutional_contract")
     latest, trend, reporting_day, previous = summarize_taifex_contract(frame, contract)
-    comparison = f"。對照日 {previous:%Y/%m/%d}" if previous is not None else "。目前僅取得一個資料日"
-    st.caption(f"資料日 {reporting_day:%Y/%m/%d}{comparison}。表中空白表示資料暫缺。")
+    comparison = f"。對照日 {previous:%Y-%m-%d}" if previous is not None else "。目前僅取得一個資料日"
+    st.caption(f"資料日 {reporting_day:%Y-%m-%d}{comparison}。表中空白表示資料暫缺。")
     if latest[list(POSITION_COLUMNS.values())].isna().all().all():
         st.info("這項契約在最新資料日未取得法人資料，可查看下方已有的歷史紀錄。")
     st.dataframe(latest, hide_index=True, use_container_width=True)

@@ -53,7 +53,7 @@ def render_comparison(c_name, date_strings, df_chart, selected_tf, *, is_tw_stoc
             st.info("比較需要依時間排序且每個時間點唯一的行情。")
             return
         comparison_months = comparison_index.tz_localize(None).to_period("M").nunique()
-        st.caption(f"比較期間 {comparison_index[0]:%Y/%m/%d} 至 {comparison_index[-1]:%Y/%m/%d}，共 {len(comparison_prices)} 筆價格。")
+        st.caption(f"比較期間 {comparison_index[0]:%Y-%m-%d} 至 {comparison_index[-1]:%Y-%m-%d}，共 {len(comparison_prices)} 筆價格。")
         default_dca_monthly = float(sim_capital) / comparison_months
         previous_default = st.session_state.get("sim_dca_default")
         saved_monthly = st.session_state.get("sim_dca_monthly_input")

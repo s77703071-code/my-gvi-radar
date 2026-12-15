@@ -45,6 +45,9 @@ from .storage import (
 )
 from .research_ai import generate_content_with_retry
 from .research_handoff import open_research_with_evidence
+from .result_layout import (
+    COMPACT_RESULTS, FULL_RESULTS, choose_compact_result, choose_table_result, display_iso_date,
+)
 
 
 class RadarGeminiUnavailable(RuntimeError):
@@ -263,7 +266,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
         else:
             st.caption("技術指標回測完成後，條件勝率與報酬建議會出現在此處；紀錄保留於目前工作階段。")
 
-    def render_stock_screen_results(result_view, title, qarp_summary=None, audit=None):
+    def render_stock_screen_results(result_view, title, qarp_summary=None, audit=None, generation=0):
         st.markdown(f"#### {title}（依已啟用研究條件排名，最多 20 檔）")
         if audit is not None:
             _render_scan_audit(audit)
@@ -294,27 +297,27 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             st.caption("分數像這次班上的相對排名，不是考試及格率；換一批股票或勾選條件，名次就可能改變。GVI 假設目前 ROE 五年不變，像假設樹每年都結一樣多果實，並不是未來保證。")
         else:
             st.caption("GVI、動能、自由現金流與成長估值是研究用估算；策略評分只表示本次股票池中的相對排序，不是勝率或預期報酬。股票池或勾選條件改變時會重新排名，不宜跨次比較。GVI 假設目前 ROE 未來五年不變，尚未證明能穩定改善績效。價格接近高位可能吸引順勢買盤，也可能增加追價風險；價量動能不是實際籌碼或法人資料。")
-        st.caption("點選明細表中的股票列，再選擇個股即時診斷或加入操盤手自訂觀察代碼。")
+        st.caption("選取標的後可即時診斷或加入自訂觀察；手機可直接看重點卡片，不用橫向捲動。")
         st.caption("價量動能為成交量加權估算（−6 至 +6 分，非股價漲跌幅）。連續根數比較相鄰 K 棒的分數；正分也可能連續下降。")
         if "風險狀態" in result_view:
             st.caption("共用風險關卡顯示查核原因與來源。原有篩選與排名依勾選的雷達條件計算。")
-        table_event = st.dataframe(
-            result_view,
-            use_container_width=True,
-            hide_index=True,
-            key="stock_screen_results_table",
-            on_select="rerun",
-            selection_mode="single-row",
-        )
-        selected_rows = list(table_event.selection.rows)
-        if selected_rows:
-            selected_row = int(selected_rows[0])
-            if 0 <= selected_row < len(result_view):
-                selected_result = result_view.iloc[selected_row]
-                st.session_state["stock_screen_selected_ticker"] = str(selected_result["股票代碼"])
-                selected_name = str(selected_result.get("股票名稱", ""))
-                selected_ticker = str(selected_result["股票代碼"])
-                _render_stock_actions(selected_ticker, selected_name, "stock_screen_selected")
+        layout = st.radio("雷達結果顯示", (COMPACT_RESULTS, FULL_RESULTS),
+                          key="stock_screen_results_layout", horizontal=True)
+        if layout == COMPACT_RESULTS:
+            selected_row = choose_compact_result(
+                result_view, key=f"stock_screen_result_card:{generation}", label="選擇要查看的雷達標的",
+                title_fields=("排名", "股票代碼", "股票名稱", "策略評分"),
+                primary=("排名", "股票代碼", "股票名稱", "目前股價", "期末或快取價格", "價格依據",
+                         "策略評分", "風險狀態", "行情日期"),
+            )
+        else:
+            selected_row = choose_table_result(result_view, key=f"stock_screen_results_table:{generation}",
+                                               pin="股票代碼")
+        if selected_row is not None:
+            selected_result = result_view.iloc[selected_row]
+            selected_ticker = str(selected_result["股票代碼"])
+            st.session_state["stock_screen_selected_ticker"] = selected_ticker
+            _render_stock_actions(selected_ticker, str(selected_result.get("股票名稱", "")), "stock_screen_selected")
         else:
             st.session_state.pop("stock_screen_selected_ticker", None)
 
@@ -327,6 +330,8 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
         if not any((strat_gvi, strat_momentum, strat_qarp)):
             st.info("請至少開啟一項研究條件，再執行掃描。")
             return
+        generation = int(st.session_state.get("stock_screen_generation", 0)) + 1
+        st.session_state["stock_screen_generation"] = generation
         chosen = (strat_gvi, strat_momentum, strat_qarp)
         symbols = list(dict.fromkeys(filter_list))
         source_issues = {t: [] for t in symbols}
@@ -396,6 +401,8 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
                     price_label = "期末或快取價格"
                 raw_portfolio.append({
                     "價格依據": observation.price_basis,
+                    "行情日期": display_iso_date(None if observation.evidence.dates == "待核對"
+                                                else observation.evidence.dates),
                     '股票代碼': t, '股票名稱': ch_name, price_label: observation.price,
                     'GVI值': gvi_live,
                     '動能分數': momentum_value,
@@ -442,15 +449,15 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             if strat_qarp: cols.extend(['自由現金流收益率', '本益成長比(PEG)', 'QARP 資料說明'])
             if not strat_gvi and not strat_momentum and not strat_qarp:
                 cols.extend(['GVI價值指標', '動能(創高距離)', '自由現金流收益率', '本益成長比(PEG)'])
-            cols.extend(('價量動能分數／變化', '風險狀態', '風險原因', '查核來源'))
+            cols.extend(('行情日期', '價量動能分數／變化', '風險狀態', '風險原因', '查核來源'))
 
             result = df_res[cols]
         else:
             result = pd.DataFrame(columns=['排名', '股票代碼', '股票名稱', '目前股價', '策略評分'])
         st.session_state["stock_screen_result"] = {
-            "view": result.copy(), "title": title, "qarp": qarp_summary, "audit": audit,
+            "view": result.copy(), "title": title, "qarp": qarp_summary, "audit": audit, "generation": generation,
         }
-        render_stock_screen_results(result, title, qarp_summary, audit)
+        render_stock_screen_results(result, title, qarp_summary, audit, generation)
 
     scan_triggered_this_run = False
     with scan_tab:
@@ -470,5 +477,9 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
         if not scan_triggered_this_run:
             saved_screen_result = st.session_state.get("stock_screen_result")
             if isinstance(saved_screen_result, dict) and isinstance(saved_screen_result.get("view"), pd.DataFrame):
-                render_stock_screen_results(saved_screen_result["view"], saved_screen_result.get("title", "選股策略篩選結果"), saved_screen_result.get("qarp"), saved_screen_result.get("audit"))
+                render_stock_screen_results(
+                    saved_screen_result["view"], saved_screen_result.get("title", "選股策略篩選結果"),
+                    saved_screen_result.get("qarp"), saved_screen_result.get("audit"),
+                    saved_screen_result.get("generation", 0),
+                )
         _render_scan_evidence(scope)

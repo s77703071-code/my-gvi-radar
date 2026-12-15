@@ -16,6 +16,7 @@ class GridInventoryMark:
     costs: Decimal
     shares: Decimal
     distribution_income: Decimal
+    cash: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -65,4 +66,4 @@ class GridAccounting:
     def mark(self, price):
         value = self.shares * Decimal(str(price))
         return GridInventoryMark(self.cash + value + self.distribution_income, value, self.realized,
-                                 value - self.inventory_cost, self.costs, self.shares, self.distribution_income)
+                                 value - self.inventory_cost, self.costs, self.shares, self.distribution_income, self.cash)

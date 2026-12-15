@@ -99,8 +99,15 @@
     border-radius: 18px;
     text-align: center;
 }
-.zhengxu-login-hero h1 { color: var(--zhengxu-ink); }
-.zhengxu-login-hero p { color: var(--zhengxu-muted); }
+.zhengxu-login-hero h1 {
+    color: var(--zhengxu-ink); font-size: clamp(1.45rem, 5.5vw, 2.2rem);
+    line-height: 1.25; margin: 0; padding: 0; overflow-wrap: anywhere;
+}
+.zhengxu-login-hero p {
+    color: var(--zhengxu-muted); margin: .5rem 0 0;
+    padding: 0; line-height: 1.55;
+}
+.st-key-stock_search button { min-height: 44px; }
 
 @media (min-width: 1024px) {
     [data-testid="stSidebar"][data-collapsed="false"] {

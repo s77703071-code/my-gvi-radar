@@ -130,7 +130,7 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
             latest_ma_val = ma_series.to_numpy().flatten()[-1]
             ma_header_values.append((int(p), str(c), float(latest_ma_val)))
     chart_top_margin = 72
-    st.markdown(f"### 📊 【{c_name}】專業 K 線圖與成交量")
+    st.subheader(f"📊 {c_name}（{selected_stock}）K 線與成交量")
     legacy_chart = st.checkbox("原有圖表與舊標記", key="show_legacy_chart", help="切回原本介面查看先前的畫線與文字標記。")
     if df_chart.attrs.get("quote_caption"):
         st.caption(df_chart.attrs["quote_caption"])
@@ -415,7 +415,8 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
         )
     fig.update_layout(
         title=dict(
-            text=f"【{html.escape(str(c_name), quote=False)}】K 線圖｜{selected_tf}",
+            text=(f"{html.escape(str(c_name), quote=False)}（{html.escape(selected_stock, quote=False)}）"
+                  f"K 線圖｜{selected_tf}"),
             x=0.01, xanchor="left", y=0.99, yanchor="top",
             font=dict(size=16, color="#173B2C"),
             subtitle=dict(text=""),

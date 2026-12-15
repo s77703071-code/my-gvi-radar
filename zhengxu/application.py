@@ -1,5 +1,6 @@
 """Streamlit startup, navigation and authenticated routing."""
 
+from hashlib import sha256
 from pathlib import Path
 import logging
 import re
@@ -47,18 +48,29 @@ from .workbench import (
     _open_workbench_module,
     _render_hedge_workspace,
     _render_investment_workbench,
+    _render_sidebar_stock_search,
 )
 
 
 def _render_platform_view(scope, target, render, *args):
-    try:
-        render(*args)
-    except Exception as error:
-        logging.getLogger(__name__).error("View failed: %s (%s)", target, type(error).__name__)
-        record_module_event(st.session_state, scope, target, "暫時無法完成")
-        st.error(failure_message(error, "目前無法開啟這個畫面。可從左側切換到其他模組。"))
-    else:
-        record_module_event(st.session_state, scope, target)
+    symbol = st.session_state.get("selected_stock_input", "")
+    view_key = (scope, target, symbol)
+    viewport = st.empty()
+    if st.session_state.get("workbench_view_key") != view_key:
+        # Replace the old view before a provider call can block. A distinct
+        # container identity also prevents Streamlit from reusing the old DOM.
+        viewport.info(f"正在載入：{target}")
+        st.session_state["workbench_view_key"] = view_key
+    context_id = sha256(repr(view_key).encode()).hexdigest()[:20]
+    with viewport.container(key=f"platform_view_{context_id}"):
+        try:
+            render(*args)
+        except Exception as error:
+            logging.getLogger(__name__).error("View failed: %s (%s)", target, type(error).__name__)
+            record_module_event(st.session_state, scope, target, "暫時無法完成")
+            st.error(failure_message(error, "目前無法開啟這個畫面。可從左側切換到其他模組。"))
+        else:
+            record_module_event(st.session_state, scope, target)
 
 
 def run():
@@ -116,12 +128,7 @@ def run():
                     st.success("備援 Email 已驗證並更新。")
                 else:
                     st.error("驗證碼無效、已逾時或錯誤次數過多。")
-    st.sidebar.markdown("---")
-    st.sidebar.markdown("### 🔍 全球個股即時診斷")
-    st.sidebar.caption("💡 提示：上市請加 `.TW`，上櫃請加 `.TWO`（例如：3293.TWO）")
-    selected_stock = st.sidebar.text_input(
-        "輸入台美股代碼：", value="3293.TWO", key="selected_stock_input"
-    ).strip().upper()
+    selected_stock = _render_sidebar_stock_search()
 
     st.sidebar.markdown("---")
     if feature_enabled("GVI_DUAL_GRID_ACCESS"):
