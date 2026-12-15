@@ -19,7 +19,7 @@ from .asset_state import build_asset_state
 from .chart_view import daily_candlestick, render_chart_workspace
 from .foundation import ACTIVITY_KEY, AccountScope, ServiceReadError, failure_message, module_events, feature_enabled
 from .hedge_view import render_hedge
-from .module_registry import DUAL_GRID_MODULE, EDUCATION, FIXED_GRID_PLAN_KEY, GRID_COMPARE, GRID_PAGE_KEY, GRID_PAGES, GRID_WORKSPACE
+from .module_registry import DUAL_GRID_MODULE, EDUCATION, FIXED_GRID_PLAN_KEY, GRID_COMPARE, GRID_PAGE_KEY, GRID_PAGES, GRID_WORKSPACE, RADAR, module_display_name
 from .notifications_view import render_notifications
 from .market_data import (
     INDEX_HISTORY_PERIOD,
@@ -181,7 +181,7 @@ def _render_workbench_watchlist():
     else:
         st.info("目前沒有自選股，可到三雷達新增觀察代碼。")
     st.button("到三雷達編輯自選股", key="workbench_edit_watchlist",
-              on_click=_open_workbench_module, args=("🚀 華爾街機構級三核心策略雷達",))
+              on_click=_open_workbench_module, args=(RADAR,))
 
 
 def _submit_workbench_search():
@@ -320,7 +320,7 @@ def _render_workbench_shortcuts(cloud, account):
     st.button("個股診斷與 AI 報告", key="workbench_ai", on_click=_open_workbench_module,
               args=("📊 彩色 K 線圖與成交量",), width="stretch")
     st.button("開啟三雷達", key="workbench_radar", on_click=_open_workbench_module,
-              args=("🚀 華爾街機構級三核心策略雷達",), width="stretch")
+              args=(RADAR,), width="stretch")
     if feature_enabled("GVI_GRID_WORKSPACE"):
         st.button("開啟智慧網格交易",key="workbench_grid",on_click=_open_workbench_module,
                   args=(GRID_WORKSPACE,),width="stretch")
@@ -371,8 +371,8 @@ def _render_module_activity(account):
         return
     st.dataframe([{
         "時間（台北）": pd.Timestamp(item.occurred_at).tz_convert("Asia/Taipei").strftime("%H:%M:%S"),
-        "原畫面": item.source or "—",
-        "開啟畫面": item.target,
+        "原畫面": module_display_name(item.source) or "—",
+        "開啟畫面": module_display_name(item.target),
         "狀態": item.status,
     } for item in events], hide_index=True, width="stretch")
 

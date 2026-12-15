@@ -14,6 +14,7 @@ from .edgar_financial_view import render_edgar_financials
 from .taiwan_financial_view import render_taiwan_financials
 from .taiwan_valuation_view import render_taiwan_valuation_history
 from .foundation import AccountScope, feature_enabled
+from .module_registry import RADAR_DISPLAY_NAME
 from .radar_research import RADAR_EVIDENCE_KEY, RADAR_HANDOFF_KEY, RADAR_NAMES, capture_radar
 from .radar_opportunities import explore_radar
 from .radar_factor_view import render_financial_study, render_momentum_study
@@ -38,6 +39,7 @@ from .market_data import (
     TRADER_WATCHLIST_DEFAULTS,
     calculate_chip_and_backtest,
     is_cache_valid,
+    legacy_gvi_inputs,
     signature_save_to_db,
 )
 from .storage import (
@@ -134,7 +136,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
     account = st.session_state.get("auth_user")
     scope = AccountScope.from_session(account) if account and feature_enabled("GVI_RADAR_WORKFLOW") else None
     st.markdown("---")
-    st.markdown("### 🚀 華爾街機構級三核心策略雷達")
+    st.subheader(RADAR_DISPLAY_NAME)
     scan_tab, watch_tab, validation_tab = st.tabs(("掃描與結果", "自訂觀察", "因子驗證"))
     with scan_tab:
         col_s1, col_s2, col_s3 = st.columns(3)
@@ -348,7 +350,9 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
 
         for t in symbols:
             row_matches = df_db[df_db['ticker'] == t] if not df_db.empty else pd.DataFrame()
-            if row_matches.empty or not is_cache_valid(row_matches.iloc[0].get('updated_at')):
+            cached_row = {} if row_matches.empty else row_matches.iloc[0]
+            legacy = any(legacy_gvi_inputs(cached_row.get("bv_source"), cached_row.get("roe_source")))
+            if row_matches.empty or legacy or not is_cache_valid(cached_row.get("updated_at")):
                 signature_save_to_db(t, report_source_issue=lambda source, kind, symbol=t:
                                      source_issues[symbol].append((source, kind)))
 
@@ -456,6 +460,8 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             result = pd.DataFrame(columns=['排名', '股票代碼', '股票名稱', '目前股價', '策略評分'])
         st.session_state["stock_screen_result"] = {
             "view": result.copy(), "title": title, "qarp": qarp_summary, "audit": audit, "generation": generation,
+            "criteria": (chosen, selected_tf), "owner": scope,
+            "custom_universe": tuple(symbols) if is_custom_mode else None,
         }
         render_stock_screen_results(result, title, qarp_summary, audit, generation)
 
@@ -463,23 +469,35 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
     with scan_tab:
         col_btn1, col_btn2, col_btn3 = st.columns(3)
         with col_btn1:
-            if st.button("🇹🇼 一鍵執行：全自動過濾全台股核心池", type="secondary", use_container_width=True):
+            if st.button("🇹🇼 掃描台股核心名單", type="secondary", use_container_width=True):
                 scan_triggered_this_run = True
                 load_data_from_sqlite_and_render(AUTO_TW_UNIVERSE, "🇹🇼 台灣股市核心策略篩選結果")
         with col_btn2:
-            if st.button("🇺🇸 一鍵執行：全自動過濾全美股核心池", type="secondary", use_container_width=True):
+            if st.button("🇺🇸 掃描美股核心名單", type="secondary", use_container_width=True):
                 scan_triggered_this_run = True
                 load_data_from_sqlite_and_render(AUTO_US_UNIVERSE, "🇺🇸 美國股市核心策略篩選結果")
         with col_btn3:
-            if st.button("🚀 執行：自訂名單多因子本地精準過濾", type="primary", use_container_width=True):
+            if st.button("🚀 掃描自訂觀察名單", type="primary", use_container_width=True):
                 scan_triggered_this_run = True
                 load_data_from_sqlite_and_render(custom_scan_list, "🎯 操盤手自訂名單策略篩選結果", is_custom_mode=True)
-        if not scan_triggered_this_run:
-            saved_screen_result = st.session_state.get("stock_screen_result")
-            if isinstance(saved_screen_result, dict) and isinstance(saved_screen_result.get("view"), pd.DataFrame):
+        saved_screen_result = st.session_state.get("stock_screen_result")
+        criteria = ((strat_gvi, strat_momentum, strat_qarp), selected_tf)
+        has_saved_result = isinstance(saved_screen_result, dict) and isinstance(
+            saved_screen_result.get("view"), pd.DataFrame,
+        )
+        if has_saved_result and (
+            saved_screen_result.get("criteria") != criteria
+            or saved_screen_result.get("owner") != scope
+            or (saved_screen_result.get("custom_universe") is not None
+                and saved_screen_result["custom_universe"] != tuple(dict.fromkeys(custom_scan_list)))
+        ):
+            st.session_state.pop("stock_screen_selected_ticker", None)
+            st.info("目前勾選條件、週期、觀察名單或帳號與上次掃描不同。請重新執行；不顯示舊結果或舊證據。")
+        else:
+            if not scan_triggered_this_run and has_saved_result:
                 render_stock_screen_results(
                     saved_screen_result["view"], saved_screen_result.get("title", "選股策略篩選結果"),
                     saved_screen_result.get("qarp"), saved_screen_result.get("audit"),
                     saved_screen_result.get("generation", 0),
                 )
-        _render_scan_evidence(scope)
+            _render_scan_evidence(scope)

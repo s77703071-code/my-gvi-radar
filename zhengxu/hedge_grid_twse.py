@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-from .backtest_actions import ACTION_FIELDS, OHLCV, normalize_action_history
+from .backtest_actions import ACTION_FIELDS, OHLCV, _listed_days, normalize_action_history
 from .backtest_execution import TWSE_FIELDS, _quote_number
 from .official_close import _twse_rows
 from .taiwan_cash_distributions import read_twse_cash_distributions
@@ -62,8 +62,24 @@ def prepare_gap_rows(frame, sessions):
     provider = frame.copy().set_axis(dates)
     absent = provider[VENDOR_PRICE_FIELDS].isna().all(axis=1)
     missing = sessions[absent.to_numpy()]
-    if not 1 <= len(missing) <= TWSE_GAP_LIMIT or absent.iloc[0] or absent.iloc[-1]:
-        raise ValueError("須能在期間內核對少量、完整留白的價格缺口。")
+    if not len(missing):
+        missing_fields = provider[VENDOR_PRICE_FIELDS].isna()
+        partial = missing_fields.any(axis=1)
+        if partial.any():
+            names = {"Open":"開盤", "High":"最高", "Low":"最低", "Close":"收盤", "Adj Close":"還原收盤"}
+            details = "；".join(
+                f"{day:%Y-%m-%d} 缺{'、'.join(names[field] for field in VENDOR_PRICE_FIELDS if row[field])}"
+                for day,row in missing_fields.loc[partial].head(5).iterrows()
+            )
+            raise ValueError(f"部分價位欄缺失（{details}），不可當作完整留白補值。"
+                             "請等來源補齊後重跑，或明確改選有資料的起訖日。")
+        raise ValueError("沒有可補核的完整留白日線。")
+    if absent.iloc[0] or absent.iloc[-1]:
+        boundary = missing.intersection(sessions[[0,-1]])
+        raise ValueError(f"研究區間端點的來源日線完整留白（{_listed_days(boundary)}），缺少兩側交易日核對。"
+                         "請等來源補齊後重跑，或明確改選有資料的起訖日。")
+    if len(missing) > TWSE_GAP_LIMIT:
+        raise ValueError(f"完整留白日線超過補核上限 {TWSE_GAP_LIMIT} 日（{_listed_days(missing)}）。")
     touching = absent | absent.shift(1, fill_value=False) | absent.shift(-1, fill_value=False)
     neighbors = set()
     for day in missing:

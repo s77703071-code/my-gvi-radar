@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
+from hashlib import sha256
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -91,89 +92,127 @@ DEFAULT_RISK_ALLOCATIONS = (10.0, 25.0, 40.0, 50.0)
 DEFAULT_FIXED_FRACTION = 25.0
 
 
+class _HedgeDraft:
+    """Keep private draft values outside Streamlit's navigation-cleaned widget keys."""
+
+    def __init__(self, scope, selected_stock):
+        state = st.session_state
+        owner_key = "workbench_hedge_grid_draft_owner"
+        if state.get(owner_key) != scope:
+            for key in list(state):
+                if key.startswith(("workbench_hedge_grid_", "hedge_grid_performance_")) or key == HEDGE_HANDOFF_KEY:
+                    state.pop(key, None)
+            state[owner_key] = scope
+        self.values = state.setdefault("workbench_hedge_grid_draft", {}).setdefault(selected_stock, {})
+        identity = sha256(repr((scope, selected_stock)).encode()).hexdigest()[:20]
+        self.prefix = f"workbench_hedge_grid_widget_{identity}:"
+
+    def widget(self, container, method, label, *args, **kwargs):
+        key = self.prefix + label
+        selected = self.values.get(label)
+        if method == "selectbox" and selected not in args[0]:
+            self.values.pop(label, None)
+            if key in st.session_state and st.session_state[key] not in args[0]:
+                st.session_state.pop(key)
+        if label in self.values:
+            if method == "selectbox":
+                kwargs["index"] = args[0].index(selected)
+            elif method == "multiselect":
+                kwargs["default"] = selected
+            elif method == "number_input" and len(args) >= 3:
+                args = (*args[:2], selected, *args[3:])
+            elif method == "date_input" and args:
+                args = (selected, *args[1:])
+            else:
+                kwargs["value"] = selected
+        value = getattr(container, method)(label, *args, key=key, **kwargs)
+        self.values[label] = list(value) if isinstance(value, list) else value
+        return value
+
+
 def _hedge_form(primary, mode, can_read_ledger, scope):
+    draft = _HedgeDraft(scope, primary)
     primary = primary or "2603.TW"
     reference, market, *_ = radar_reference(primary)
     zone = "Asia/Taipei" if market == "XTAI" else "America/New_York"
     yesterday = datetime.now(ZoneInfo(zone)).date() - timedelta(days=1)
     examples = ("00632R.TW", "00664R.TW") if market == "XTAI" else ("SH",)
     examples = tuple(symbol for symbol in examples if symbol != reference)
-    with st.form("workbench_hedge_grid_inputs"):
-        st.caption("以下為研究示例，不是交易建議。可先用預填參數執行，或輸入同市場避險標的。")
-        first, second, start_col, end_col = st.columns(4)
-        stock = first.text_input("主要標的", value=primary, max_chars=24)
-        suggested = second.selectbox("避險標的示例", examples)
-        start = start_col.date_input("區間起日", yesterday - timedelta(days=185), max_value=yesterday)
-        end = end_col.date_input("區間迄日", yesterday, max_value=yesterday)
-        hedge = (st.text_input("自訂避險標的（選填，優先於示例）", max_chars=24).strip() or suggested)
-        st.caption("反向 ETF 通常追蹤單日反向報酬；每日重置、波動與費用會造成累積偏離，"
-                   "不保證長期或個股對沖有效。")
-        weights = None
-        if mode == "portfolio":
-            share = st.number_input("網格占非避險資金的比重（%）",0.1,99.9,50.0,step=1.0)
-            example_allocation = "0050.TW=60" if market == "XTAI" else "SPY=60"
-            basket = st.text_area("其餘資金的歷史配置，逐行填寫",
-                                  value=example_allocation,
-                                  help="預設為示例，未配置的比重以現金持有。真實研究請填寫起始當時可取得的配置。",
-                                  max_chars=400)
-            weights = (basket,share)
-        first, second, third, fourth = st.columns(4)
-        total = first.number_input("共同研究本金", min_value=0.0, value=100000.0, step=1000.0)
-        reserve = second.number_input("預留避險資金", min_value=0.0, value=20000.0, step=1000.0)
-        hedge_cost = third.number_input("避險單邊成本（%）", 0.0, 5.0, 0.1425, step=0.01, format="%.4f")
-        base_budget = st.number_input("主要策略資金（固定比較基準）", min_value=0.01,
-                                      value=70000.0, step=1000.0,
-                                      help="本金扣除主要策略資金與避險預留後為保留現金。"
-                                           "只改避險預留時，未對沖策略保有相同的主要資金與總本金。")
-        if mode == "portfolio":
-            st.caption("組合線的主要策略資金由網格與組合持有共同分配。")
-        fixed = (fourth.number_input("固定使用預留資金（%）", 0.0, 100.0, DEFAULT_FIXED_FRACTION, step=1.0)
-                 if mode == "fixed" else DEFAULT_FIXED_FRACTION)
-        check_ledger = can_read_ledger and st.checkbox("比對目前台幣投資組合的資金預算與風險")
-        performance_archive = None
-        if can_read_ledger and feature_enabled("GVI_PORTFOLIO_ADJUSTED_PERFORMANCE"):
-            performance_archive = st.file_uploader("投資組合的入出金績效證據（選用）", type=["json"],
-                key=f"hedge_grid_performance_{scope.local_id}_{scope.cloud_id or 'local'}",
-                help="上傳後會使用同一帳本的全部快照比對調整後回撤及現行門檻。請從投資組合的風險頁匯出。")
-        with st.expander("網格、四級避險與市場判定設定"):
-            row = st.columns(4)
-            defaults = DEFAULT_GRID_COSTS if market == "XTAI" else (0.0,0.0,0.05)
-            costs = tuple(field.number_input(label,0.0,5.0,default,step=0.01,format="%.4f")
-                          for field,label,default in zip(
-                              row[:3],("手續費（%）","賣出稅（%）","滑價（%）"),defaults,strict=True))
-            levels = row[3].number_input("雙策略格數",3,50,7)
-            st.caption("固定價位網格以 60 筆校準期決定區間與格數，比較採 50% 初始持股與固定股數。")
-            triggers, allocations = DEFAULT_RISK_TRIGGERS, DEFAULT_RISK_ALLOCATIONS
-            if mode == "dynamic":
-                triggers = tuple(col.number_input(f"第 {i} 級回撤起點（%）",0.0,99.99,default,step=0.1)
-                                 for i,(col,default) in enumerate(zip(st.columns(3),triggers,strict=True),2))
-                allocations = tuple(col.number_input(f"第 {i} 級預留使用率（%）",0.0,100.0,default,step=1.0)
-                                    for i,(col,default) in enumerate(zip(st.columns(4),allocations,strict=True),1))
-            else:
-                st.caption("四級對照線固定用範例：回撤門檻 5／10／15%，預留使用率 10／25／40／50%。")
-            if mode != "fixed":
-                st.caption("固定比例對照線使用範例：動用預留資金的 25%。")
-            stat1, stat2 = st.columns(2)
-            lookback = stat1.number_input("避險證據觀察日",20,252,60)
-            inverse_min = stat2.number_input("最低反向相關強度",0.0,1.0,0.3,step=0.05)
-            if mode in ("fixed","dynamic"):
-                st.caption("相關性設定供風險巡檢，仍依固定比例或四級規則決定部位。")
-            window1, window2, move1, move2 = st.columns(4)
-            short = window1.number_input("短期觀察日",5,251,10)
-            long = window2.number_input("長期觀察日",6,252,60)
-            short_move = move1.number_input("短期方向門檻（%）",0.01,100.0,2.0)
-            long_move = move2.number_input("長期方向門檻（%）",0.01,100.0,5.0)
-            vol1, vol2, daily = st.columns(3)
-            high = vol1.number_input("高波動年化門檻（%）",0.01,999.0,25.0)
-            extreme = vol2.number_input("極端波動年化門檻（%）",0.01,999.0,60.0)
-            shock = daily.number_input("極端單日變動門檻（%）",0.01,99.99,7.0)
-            eligible = st.multiselect("允許進一步研究的市場狀態", tuple(REGIMES)[:-1],
-                                      default=["range"], format_func=REGIMES.get,
-                                      help="用於判斷樣本期末是否允許交接，不會刪除非選定交易日；"
-                                           "不符合時僅顯示歷史觀察。")
-        price_only = st.checkbox("略過公司事件，僅做價格試算（不計股息、拆股及其他分配）",
-                                 help="只供試算。日線仍須對齊；不會輸出正式研究快照、AI 解讀或交接。")
-        submitted = st.form_submit_button("執行樣本外比較")
+    st.caption("以下為研究示例，不是交易建議。可先用預填參數執行，或輸入同市場避險標的。")
+    first, second, start_col, end_col = st.columns(4)
+    stock = draft.widget(first, "text_input", "主要標的", value=primary, max_chars=24)
+    suggested = draft.widget(second, "selectbox", "避險標的示例", examples)
+    start = draft.widget(start_col, "date_input", "區間起日", yesterday - timedelta(days=185), max_value=yesterday)
+    end = draft.widget(end_col, "date_input", "區間迄日", yesterday, max_value=yesterday)
+    hedge = (draft.widget(st, "text_input", "自訂避險標的（選填，優先於示例）", max_chars=24).strip() or suggested)
+    st.caption("反向 ETF 通常追蹤單日反向報酬；每日重置、波動與費用會造成累積偏離，"
+               "不保證長期或個股對沖有效。")
+    weights = None
+    if mode == "portfolio":
+        share = draft.widget(st, "number_input", "網格占非避險資金的比重（%）",0.1,99.9,50.0,step=1.0)
+        example_allocation = "0050.TW=60" if market == "XTAI" else "SPY=60"
+        basket = draft.widget(st, "text_area", "其餘資金的歷史配置，逐行填寫",
+                              value=example_allocation,
+                              help="預設為示例，未配置的比重以現金持有。真實研究請填寫起始當時可取得的配置。",
+                              max_chars=400)
+        weights = (basket,share)
+    first, second, third, fourth = st.columns(4)
+    total = draft.widget(first, "number_input", "共同研究本金", min_value=0.0, value=100000.0, step=1000.0)
+    reserve = draft.widget(second, "number_input", "預留避險資金", min_value=0.0, value=20000.0, step=1000.0)
+    hedge_cost = draft.widget(third, "number_input", "避險單邊成本（%）", 0.0, 5.0, 0.1425, step=0.01, format="%.4f")
+    base_budget = draft.widget(st, "number_input", "主要策略資金（固定比較基準）", min_value=0.01,
+                                  value=70000.0, step=1000.0,
+                                  help="本金扣除主要策略資金與避險預留後為保留現金。"
+                                       "只改避險預留時，未對沖策略保有相同的主要資金與總本金。")
+    if mode == "portfolio":
+        st.caption("組合線的主要策略資金由網格與組合持有共同分配。")
+    fixed = (draft.widget(fourth, "number_input", "固定使用預留資金（%）", 0.0, 100.0, DEFAULT_FIXED_FRACTION, step=1.0)
+             if mode == "fixed" else DEFAULT_FIXED_FRACTION)
+    check_ledger = can_read_ledger and draft.widget(st, "checkbox", "比對目前台幣投資組合的資金預算與風險")
+    performance_archive = None
+    if can_read_ledger and feature_enabled("GVI_PORTFOLIO_ADJUSTED_PERFORMANCE"):
+        performance_archive = st.file_uploader("投資組合的入出金績效證據（選用）", type=["json"],
+            key=f"hedge_grid_performance_{scope.local_id}_{scope.cloud_id or 'local'}",
+            help="上傳後會使用同一帳本的全部快照比對調整後回撤及現行門檻。請從投資組合的風險頁匯出。")
+    with st.expander("網格、四級避險與市場判定設定"):
+        row = st.columns(4)
+        defaults = DEFAULT_GRID_COSTS if market == "XTAI" else (0.0,0.0,0.05)
+        costs = tuple(draft.widget(field, "number_input", label,0.0,5.0,default,step=0.01,format="%.4f")
+                      for field,label,default in zip(
+                          row[:3],("手續費（%）","賣出稅（%）","滑價（%）"),defaults,strict=True))
+        levels = draft.widget(row[3], "number_input", "雙策略格數",3,50,7)
+        st.caption("固定價位網格以 60 筆校準期決定區間與格數，比較採 50% 初始持股與固定股數。")
+        triggers, allocations = DEFAULT_RISK_TRIGGERS, DEFAULT_RISK_ALLOCATIONS
+        if mode == "dynamic":
+            triggers = tuple(draft.widget(col, "number_input", f"第 {i} 級回撤起點（%）",0.0,99.99,default,step=0.1)
+                             for i,(col,default) in enumerate(zip(st.columns(3),triggers,strict=True),2))
+            allocations = tuple(draft.widget(col, "number_input", f"第 {i} 級預留使用率（%）",0.0,100.0,default,step=1.0)
+                                for i,(col,default) in enumerate(zip(st.columns(4),allocations,strict=True),1))
+        else:
+            st.caption("四級對照線固定用範例：回撤門檻 5／10／15%，預留使用率 10／25／40／50%。")
+        if mode != "fixed":
+            st.caption("固定比例對照線使用範例：動用預留資金的 25%。")
+        stat1, stat2 = st.columns(2)
+        lookback = draft.widget(stat1, "number_input", "避險證據觀察日",20,252,60)
+        inverse_min = draft.widget(stat2, "number_input", "最低反向相關強度",0.0,1.0,0.3,step=0.05)
+        if mode in ("fixed","dynamic"):
+            st.caption("相關性設定供風險巡檢，仍依固定比例或四級規則決定部位。")
+        window1, window2, move1, move2 = st.columns(4)
+        short = draft.widget(window1, "number_input", "短期觀察日",5,251,10)
+        long = draft.widget(window2, "number_input", "長期觀察日",6,252,60)
+        short_move = draft.widget(move1, "number_input", "短期方向門檻（%）",0.01,100.0,2.0)
+        long_move = draft.widget(move2, "number_input", "長期方向門檻（%）",0.01,100.0,5.0)
+        vol1, vol2, daily = st.columns(3)
+        high = draft.widget(vol1, "number_input", "高波動年化門檻（%）",0.01,999.0,25.0)
+        extreme = draft.widget(vol2, "number_input", "極端波動年化門檻（%）",0.01,999.0,60.0)
+        shock = draft.widget(daily, "number_input", "極端單日變動門檻（%）",0.01,99.99,7.0)
+        eligible = draft.widget(st, "multiselect", "允許進一步研究的市場狀態", tuple(REGIMES)[:-1],
+                                  default=["range"], format_func=REGIMES.get,
+                                  help="用於判斷樣本期末是否允許交接，不會刪除非選定交易日；"
+                                       "不符合時僅顯示歷史觀察。")
+    price_only = draft.widget(st, "checkbox", "略過公司事件，僅做價格試算（不計股息、拆股及其他分配）",
+                             help="只供試算。日線仍須對齊；不會輸出正式研究快照、AI 解讀或交接。")
+    submitted = st.button("執行樣本外比較")
     hedge_plan = HedgeGridPlan(mode,total,reserve,hedge_cost,triggers,allocations,fixed,lookback,inverse_min,base_budget)
     market_policy = GridMarketPolicy(short,long,short_move,long_move,high,extreme,shock,frozenset(eligible))
     return (submitted, stock, hedge, start, end, hedge_plan, market_policy, (levels,costs), weights,
@@ -555,7 +594,8 @@ def render_hedge_grid(account, selected_stock, *, read_ledger=None):
     st.subheader("對沖網格研究")
     st.caption("歷史研究與虛擬資金試算。由完整淨值、成本和風險證據比較所選標的。")
     scope = AccountScope.from_session(account)
-    mode = st.selectbox("對沖研究模式", HEDGE_GRID_MODES, format_func=MODE_NAMES.get, key="workbench_hedge_grid_mode")
+    draft = _HedgeDraft(scope, selected_stock)
+    mode = draft.widget(st, "selectbox", "對沖研究模式", HEDGE_GRID_MODES, format_func=MODE_NAMES.get)
     (submitted, stock, hedge, start, end, hedge_plan, market_policy, grid, weights,
      check_ledger, performance_archive, price_only) = _hedge_form(selected_stock, mode, read_ledger is not None, scope)
     saved = st.session_state.get(STATE_KEY)
@@ -563,11 +603,22 @@ def render_hedge_grid(account, selected_stock, *, read_ledger=None):
     if saved is not None and (not isinstance(saved,SavedHedgeComparison) or saved.scope_key != scope_key):
         st.session_state.pop(STATE_KEY)
         saved = None
+    # A private upload is deliberately not persisted with the draft. If it is
+    # missing or replaced, the priced result may not stand for the new request.
+    archive_digest = (sha256(performance_archive.getvalue()).hexdigest()
+                      if performance_archive is not None else None)
+    query = (stock, hedge, start, end, hedge_plan, market_policy, grid, weights, price_only,
+             check_ledger, archive_digest)
+    if not submitted and saved is not None and saved.request != query:
+        st.info("設定已變更。請重新執行比較，才會顯示結果及適用的後續操作。")
+        st.session_state.pop(HEDGE_HANDOFF_KEY, None)
+        return
     if saved is None or submitted:
         st.session_state.pop("workbench_hedge_grid_ai_output", None)
     if submitted:
         st.session_state["workbench_hedge_grid_chart_run"] = st.session_state.get("workbench_hedge_grid_chart_run",0) + 1
         st.session_state.pop(STATE_KEY, None)
+        st.session_state.pop(HEDGE_HANDOFF_KEY, None)
         try:
             allocation = _weights(weights[0]) if mode == "portfolio" else {}
             if allocation and weights[1] is None:
@@ -600,8 +651,6 @@ def render_hedge_grid(account, selected_stock, *, read_ledger=None):
                     st.warning("帳本資料不足，暫停預留資金試算。" if portfolio.funding_status is None
                                else "預留資金超出帳本可用預算。")
                     return
-            query = (radar_reference(stock)[0], radar_reference(hedge)[0], start, end,
-                     hedge_plan, market_policy, grid, weights, price_only)
             history = read_hedge_grid_history(stock, hedge, start, end, portfolio_symbols=tuple(allocation),
                                               price_only=price_only)
             main = history.histories[history.primary]
@@ -620,12 +669,10 @@ def render_hedge_grid(account, selected_stock, *, read_ledger=None):
             display = (price_only_display(result,market,history.market,market_policy,hedge_plan)
                        if evidence is None else evidence.archive)
         except HedgeGridHistoryUnavailable as error:
-            if saved is None or saved.request != query:
-                st.warning(str(error))
-                if not price_only:
-                    st.info("若交易日價格完整，可勾選「略過公司事件，僅做價格試算」後重跑。")
-                return
-            saved = replace(saved,portfolio=portfolio,source_error=str(error))
+            st.warning(str(error))
+            if not price_only:
+                st.info("若交易日價格完整，可勾選「略過公司事件，僅做價格試算」後重跑。")
+            return
         except ValueError as error:
             st.warning(str(error))
             return
@@ -633,6 +680,10 @@ def render_hedge_grid(account, selected_stock, *, read_ledger=None):
             saved = SavedHedgeComparison(scope_key,query,history,result,market,portfolio,evidence,display)
         st.session_state[STATE_KEY] = saved
     if saved:
+        _, _, ran_start, ran_end, ran_plan, *_ = saved.request
+        st.caption(f"本次執行：{saved.history.primary}／{saved.history.hedge} · "
+                   f"{ran_start:%Y-%m-%d} 至 {ran_end:%Y-%m-%d} · "
+                   f"本金 {ran_plan.total:,.2f} · 避險預留 {ran_plan.reserve:,.2f}。")
         evidence = saved.evidence
         if saved.source_error:
             st.warning(f"{saved.source_error} 顯示同條件上次核對成功的歷史研究，請重新執行以更新。")

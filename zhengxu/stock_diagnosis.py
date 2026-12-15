@@ -36,6 +36,7 @@ from .market_data import (
     calculate_chip_and_backtest,
     format_broker_branch_ai_context,
     is_cache_valid,
+    legacy_gvi_inputs,
     parse_roe,
     signature_save_to_db,
 )
@@ -171,7 +172,7 @@ def render_stock_diagnosis(
             if not db_row:
                 needs_sync = True
                 was_missing_in_db = True
-            elif not is_cache_valid(db_row[6]):
+            elif any(legacy_gvi_inputs(db_row[4], db_row[5])) or not is_cache_valid(db_row[6]):
                 needs_sync = True
 
             if needs_sync:
@@ -183,6 +184,14 @@ def render_stock_diagnosis(
                 c.execute("SELECT book_value, roe, gvi, close, bv_source, roe_source, updated_at, mcap FROM market_data WHERE ticker=?", (selected_stock,))
                 db_row = c.fetchone()
                 conn.close()
+
+            if db_row:
+                bad_book, bad_roe = legacy_gvi_inputs(db_row[4], db_row[5])
+                if bad_book or bad_roe:
+                    book, roe, _, close, bv_src, roe_src, updated, mcap = db_row
+                    db_row = (None if bad_book else book, None if bad_roe else roe, None, close,
+                              None if bad_book else bv_src, None if bad_roe else roe_src, updated, mcap)
+                    st.caption("舊版估值欄位尚未重新核對，未納入 GVI。")
 
             df_chart, quote = load_chart_market_quote(selected_stock, cfg)
             if df_chart is not None:

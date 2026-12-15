@@ -7,7 +7,7 @@ import streamlit as st
 from .discipline_view import render_discipline
 
 from .foundation import AccountScope, ServiceReadError, failure_message, feature_enabled
-from .module_registry import HISTORICAL_REPLAY, MODULE_GROUPS
+from .module_registry import HISTORICAL_REPLAY, MODULE_GROUPS, module_display_name
 from .research_ai import generate_content_with_retry
 from .research_workflow_view import _gemini_key
 from .simulation_api import request_simulation_rpc
@@ -90,7 +90,7 @@ def public_teaching_prompt(lesson, goal):
 def _practice(state, lesson):
     module = lesson.get("module_link")
     if module in MODULE_GROUPS or (module == HISTORICAL_REPLAY and feature_enabled("GVI_HISTORICAL_REPLAY")):
-        st.button(f"前往練習 · {module}", on_click=_open_workbench_module, args=(module,), width="stretch")
+        st.button(f"前往練習 · {module_display_name(module)}", on_click=_open_workbench_module, args=(module,), width="stretch")
     if not feature_enabled("GVI_EDUCATION_AI"):
         return
     lesson_id = lesson["id"]

@@ -31,7 +31,7 @@ from .member_store_view import render_member_store
 from .module_registry import (BACKGROUND, COMMUNITY, COMPETITION, DUAL_GRID_MODULE, EDUCATION,
                               GRID_GENERATOR, GRID_PAGE_KEY, GRID_PAGES, GRID_WORKSPACE, HEDGE, HISTORICAL_REPLAY,
                               MEMBER_BENEFITS, MEMBER_STORE, MODULE_GROUPS, PAPER_TRADING, TRADE_JOURNAL,
-                              analysis_feature_statuses)
+                              analysis_feature_statuses, module_display_name)
 from .paper_view import render_paper
 from .platform_access_view import ROUTES, read_access, render_platform_access, show_if_allowed
 from .release_identity import source_fingerprint
@@ -59,7 +59,7 @@ def _render_platform_view(scope, target, render, *args):
     if st.session_state.get("workbench_view_key") != view_key:
         # Replace the old view before a provider call can block. A distinct
         # container identity also prevents Streamlit from reusing the old DOM.
-        viewport.info(f"正在載入：{target}")
+        viewport.info(f"正在載入：{module_display_name(target)}")
         st.session_state["workbench_view_key"] = view_key
     context_id = sha256(repr(view_key).encode()).hexdigest()[:20]
     with viewport.container(key=f"platform_view_{context_id}"):
@@ -219,7 +219,7 @@ def run():
         options=list(modules),
         index=None,
         placeholder="選擇分析面板",
-        format_func=lambda module: f"{modules[module]}｜{module}",
+        format_func=lambda module: f"{modules[module]}｜{module_display_name(module)}",
         key="sidebar_strategy_selector",
         on_change=_close_workbench_on_module_change,
     )
@@ -228,7 +228,7 @@ def run():
             with st.expander(group, expanded=not workbench_open and modules.get(selected_module) == group):
                 for index, (module, category) in enumerate(modules.items()):
                     if category == group:
-                        st.button(module, key=f"workbench_menu_{index}", width="stretch",
+                        st.button(module_display_name(module), key=f"workbench_menu_{index}", width="stretch",
                                   type="primary" if not workbench_open and module == selected_module else "secondary",
                                   on_click=_open_workbench_module, args=(module,))
         with st.expander("研究功能位置與狀態"):

@@ -6,7 +6,7 @@ import pandas as pd
 
 from .dividend import _finite_number
 from .qarp import read_qarp_inputs
-from .market_data import parse_roe, read_market_snapshot
+from .market_data import legacy_gvi_inputs, parse_roe, read_market_snapshot
 from .radar_research import RadarEvidence, capture_radar
 from .radar_risk import evaluate_radar_risk
 from .radars import calculate_gvi, calculate_momentum
@@ -52,11 +52,12 @@ def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, inf
     known_price = _finite_number(closes.iloc[-1] if not closes.empty else row.get("close"))
     price = known_price if known_price is not None and known_price > 0 else None
     info = _company_info(company, report_source_issue) if info is None else info
-    book = _finite_number(row.get("book_value"))
+    bad_book, bad_roe = legacy_gvi_inputs(row.get("bv_source"), row.get("roe_source"))
+    book = None if bad_book else _finite_number(row.get("book_value"))
     if book is None:
         book = _finite_number(info.get("bookValue"))
-    roe = parse_roe(row.get("roe"))
-    roe_source = row.get("roe_source") or ""
+    roe = None if bad_roe else parse_roe(row.get("roe"))
+    roe_source = "" if bad_roe else row.get("roe_source") or ""
     if roe is None:
         roe = parse_roe(info.get("returnOnEquity"))
         if roe is not None:
@@ -85,6 +86,7 @@ def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, inf
         "gvi": "、".join(label for label, missing in (
             ("缺有效股價", price is None), ("缺正值每股淨值", book is None or book <= 0),
             ("缺有效 ROE", roe is None),
+            ("舊版估值欄位需重新查核", (bad_book and book is None) or (bad_roe and roe is None)),
         ) if missing),
         "free_cash_flow": fcf_source,
         "peg": qarp.peg.detail(),

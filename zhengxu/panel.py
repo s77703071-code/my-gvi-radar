@@ -44,6 +44,7 @@ from .market_data import (
     TRADER_WATCHLIST_DEFAULTS,
     _render_market_overview,
 )
+from .module_registry import RADAR, module_display_name
 from .radar_view import (
     render_radar,
 )
@@ -111,7 +112,7 @@ def render_analysis(auth_user, selected_stock, selected_module, explanation_styl
     if show_title:
         st.markdown(
             '<section class="zhengxu-module-hero">'
-            f'<h1>{html.escape(selected_module)}</h1></section>',
+            f'<h1>{html.escape(module_display_name(selected_module))}</h1></section>',
             unsafe_allow_html=True,
         )
 
@@ -139,14 +140,14 @@ def render_analysis(auth_user, selected_stock, selected_module, explanation_styl
         "🧪 技術指標自訂策略回測": "回測",
         "💸 配息複利策略": "配息策略",
         "🧠 智慧型雙策略網格系統": "雙策略網格",
-        "🚀 華爾街機構級三核心策略雷達": "雷達選股",
+        RADAR: "雷達選股",
         "🏦 台股三大法人獨立選股策略": "法人篩選",
     }
     chart_page = selected_module == "📊 彩色 K 線圖與成交量"
     main_view, data_view, help_view = st.tabs((
         primary_labels[selected_module], "個股研究與 AI" if chart_page else "行情與資料", "使用說明",
     ))
-    radar_page = selected_module == "🚀 華爾街機構級三核心策略雷達"
+    radar_page = selected_module == RADAR
     show_market_overview = chart_page or radar_page or selected_module == "📦 籌碼流向參考"
     with data_view:
         market_indexes = _render_market_overview() if show_market_overview else None
@@ -278,7 +279,7 @@ def render_analysis(auth_user, selected_stock, selected_module, explanation_styl
                 render_backtest(c_name, cfg, df_chart, explanation_style, grid_advice_metrics, is_tw_stock, selected_stock, selected_tf)
 
 
-        if selected_module == '🚀 華爾街機構級三核心策略雷達':
+        if selected_module == RADAR:
             render_radar(_render_stock_actions, cfg, explanation_style, selected_tf)
         if selected_module == '🏦 台股三大法人獨立選股策略':
             render_institutional()
