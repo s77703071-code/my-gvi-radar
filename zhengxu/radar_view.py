@@ -133,6 +133,26 @@ def _render_scan_audit(audit):
                 st.dataframe(item["details"], width="stretch", hide_index=True)
 
 
+def radar_action_is_current(state, key_prefix, ticker):
+    """Check the latest widget state before applying an action from a result."""
+    saved = state.get("stock_screen_result")
+    if not isinstance(saved, dict):
+        return False
+    generation, frame = saved.get("generation"), saved.get("view")
+    layout = state.get("stock_screen_results_layout")
+    tag = "card" if layout == COMPACT_RESULTS else "table" if layout == FULL_RESULTS else None
+    if tag is None or key_prefix != f"stock_screen_selected:{generation}:{tag}:{ticker}":
+        return False
+    if tag == "card":
+        index = state.get(f"stock_screen_result_card:{generation}")
+    else:
+        table = state.get(f"stock_screen_results_table:{generation}") or {}
+        rows = table.get("selection", {}).get("rows", ())
+        index = rows[0] if len(rows) == 1 else None
+    return (isinstance(frame, pd.DataFrame) and isinstance(index, int)
+            and 0 <= index < len(frame) and str(frame.iloc[index]["股票代碼"]) == ticker)
+
+
 def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
     account = st.session_state.get("auth_user")
     scope = AccountScope.from_session(account) if account and feature_enabled("GVI_RADAR_WORKFLOW") else None
@@ -320,7 +340,9 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
             selected_result = result_view.iloc[selected_row]
             selected_ticker = str(selected_result["股票代碼"])
             st.session_state["stock_screen_selected_ticker"] = selected_ticker
-            _render_stock_actions(selected_ticker, str(selected_result.get("股票名稱", "")), "stock_screen_selected")
+            tag = "card" if layout == COMPACT_RESULTS else "table"
+            _render_stock_actions(selected_ticker, str(selected_result.get("股票名稱", "")),
+                                  f"stock_screen_selected:{generation}:{tag}:{selected_ticker}")
         else:
             st.session_state.pop("stock_screen_selected_ticker", None)
 
@@ -473,6 +495,8 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
 
     scan_triggered_this_run = False
     with scan_tab:
+        if st.session_state.pop("stock_screen_stale_action", False):
+            st.warning("雷達選取已變更，請等最新標的卡片顯示後再按一次。")
         col_btn1, col_btn2, col_btn3 = st.columns(3)
         with col_btn1:
             if st.button("🇹🇼 掃描台股核心名單", type="secondary", use_container_width=True):
