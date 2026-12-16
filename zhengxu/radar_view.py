@@ -41,6 +41,7 @@ from .market_data import (
     STOCK_NAME_MAP,
     TRADER_WATCHLIST_DEFAULTS,
     calculate_chip_and_backtest,
+    canonical_watch_symbol,
     is_cache_valid,
     legacy_gvi_inputs,
     signature_save_to_db,
@@ -252,11 +253,12 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, 
                     placeholder="例如 2330.TW 或 NVDA",
                     key=f"trader_watch_ticker_{watch_index + 1}",
                 ).strip().upper()
-            if watch_code:
-                if watch_code in custom_scan_list:
-                    duplicate_watch_codes.append(watch_code)
+            ticker = canonical_watch_symbol(watch_code)
+            if ticker:
+                if ticker in custom_scan_list:
+                    duplicate_watch_codes.append(ticker)
                 else:
-                    custom_scan_list.append(watch_code)
+                    custom_scan_list.append(ticker)
         st.session_state["trader_watchlist_values"] = [
             str(st.session_state.get(f"trader_watch_ticker_{index + 1}", watch_defaults[index])).strip().upper()
             for index in range(12)
