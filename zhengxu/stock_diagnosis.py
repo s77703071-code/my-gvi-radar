@@ -146,6 +146,27 @@ def _render_pending_stock_report(report_key, draft_key, report_scope, gemini_key
             st.markdown(pending["backtest"]["text"])
 
 
+def _valuation_details(price, info, cached_book, cached_roe, cached_bv_source, cached_roe_source):
+    book = _finite_number(cached_book)
+    book = book if book is not None and book > 0 else None
+    roe = parse_roe(cached_roe)
+    bv_source, roe_source = cached_bv_source, cached_roe_source
+    if book is None:
+        direct_book = _finite_number(info.get("bookValue"))
+        if direct_book is not None and direct_book > 0:
+            book = direct_book
+            bv_source = "Yahoo Finance 每股淨值（財報期間未提供）"
+    if roe is None:
+        roe = parse_roe(info.get("returnOnEquity"))
+        if roe is not None:
+            roe_source = "Yahoo Finance ROE（財報期間未提供）"
+    pb = price / book if price > 0 and book is not None else None
+    gvi = calculate_gvi(price, book, roe) if pb is not None and roe is not None else None
+    return (book, roe, pb, gvi,
+            (bv_source or "財報期間未提供") if book is not None else "未取得正值每股淨值",
+            (roe_source or "財報期間未提供") if roe is not None else "未取得可核對 ROE")
+
+
 def render_stock_diagnosis(
     api_key_input, auth_user, cfg, explanation_style, market_indexes,
     openai_api_key_input, openai_model_input, selected_stock, selected_tf, *,
@@ -229,10 +250,10 @@ def render_stock_diagnosis(
                 price_val = float(df_chart['Close'].to_numpy().flatten()[-1])
                 is_tw_stock = ".TW" in selected_stock or ".TWO" in selected_stock
 
-                bv_val = float(db_row[0]) if (db_row and db_row[0] is not None and db_row[0] > 0) else None
-                roe_val = parse_roe(db_row[1]) if (db_row and db_row[1] is not None) else None
-                bv_src = db_row[4] if (db_row and db_row[4]) else "無數據"
-                roe_src = db_row[5] if (db_row and db_row[5]) else "無數據"
+                bv_val, roe_val, pb_val, gvi_val, bv_src, roe_src = _valuation_details(
+                    price_val, info_obj_main, *((db_row[0], db_row[1], db_row[4], db_row[5])
+                                                if db_row else (None, None, None, None)),
+                )
                 cache_time_str = time.strftime('%Y-%m-%d %H:%M', time.localtime(db_row[6])) if (db_row and db_row[6]) else "未設定"
 
                 # 計算動能指標 (安全防呆)
@@ -250,21 +271,11 @@ def render_stock_diagnosis(
                 high_today = float(df_chart['High'].iloc[-1]) if len(df_chart) > 0 else price_val
                 low_today = float(df_chart['Low'].iloc[-1]) if len(df_chart) > 0 else price_val
 
-                # 💡 修正：將變數計算獨立移出 UI 判斷區塊外，確保下方雷達圖程式永遠能讀取到 gvi_val
-                if price_val > 0 and bv_val is not None and roe_val is not None:
-                    pb_val = price_val / bv_val
-                    gvi_val = calculate_gvi(price_val, bv_val, roe_val)
-                    gvi_str = f"{gvi_val:.4f}"
-                    roe_str = f"{roe_val * 100:.2f}%"
-                    bv_str = f"{bv_val:,.2f} 元" if is_tw_stock else f"${bv_val:,.2f}"
-                    pb_str = f"{pb_val:.2f} 倍"
-                else:
-                    pb_val = None
-                    gvi_val = None
-                    gvi_str = "資料不足"
-                    roe_str = "資料不足"
-                    bv_str = "資料不足"
-                    pb_str = "資料不足"
+                gvi_str = f"{gvi_val:.4f}" if gvi_val is not None else "資料不足"
+                roe_str = f"{roe_val * 100:.2f}%" if roe_val is not None else "資料不足"
+                bv_str = (f"{bv_val:,.2f} 元" if is_tw_stock else f"${bv_val:,.2f}") if bv_val is not None else "資料不足"
+                pb_str = f"{pb_val:.2f} 倍" if pb_val is not None else "資料不足"
+                gvi_gap = "、".join(name for name, value in (("每股淨值", bv_val), ("ROE", roe_val)) if value is None)
 
                 if show_tactical_panel:
                     st.markdown("### 🎛️ 戰術面板模式切換")
@@ -276,13 +287,10 @@ def render_stock_diagnosis(
                             st.metric(label=f"💰 {current_price_label}", value=f"{price_val:,.2f} 元" if is_tw_stock else f"${price_val:,.2f}", help="以所選週期最後一根可用 K 棒為準，盤中數值可能變動。")
                             st.caption(f"基本面快取更新 {cache_time_str}")
 
-                        if bv_val is not None:
-                            with gc2: st.metric(label="👑 GVI 成長價值", value=gvi_str, help="把帳面價值、目前股價與獲利能力放在一起估算的研究指標；公式假設目前 ROE 未來五年維持不變，這不是預測，且尚未證明能穩定改善績效。"); st.caption("📢 最新重算")
-                            with gc3: st.metric(label="📊 ROE 股東權益報酬率", value=roe_str, help="公司以股東權益創造盈餘的比率；需搭配產業特性及財報期間判讀。"); st.caption(f"📢 {roe_src}")
-                            with gc4: st.metric(label="📖 每股淨值", value=bv_str, help="公司帳面資產扣除負債後，平均分配到每一股的金額；不等於股票的市場價格。"); st.caption(f"📢 {bv_src}")
-                            with gc5: st.metric(label="⚖️ 股價淨值比 (PB)", value=pb_str, help="顯示目前股價相對每股帳面價值的倍數；產業間差異大，跨產業比較要小心。"); st.caption("📢 溢價程度")
-                        else:
-                            with gc2: st.info("⚠️ 缺乏財報淨值數據，系統自動隱藏 PB 與相關估值欄位。建議切換至「操盤/動能模式」觀看。")
+                        with gc2: st.metric(label="👑 GVI 成長價值", value=gvi_str, help="把帳面價值、目前股價與獲利能力放在一起估算的研究指標；公式假設目前 ROE 未來五年維持不變，這不是預測，且尚未證明能穩定改善績效。"); st.caption(f"缺少 {gvi_gap}，未計算。" if gvi_gap else "以已取得欄位重算。")
+                        with gc3: st.metric(label="📊 ROE 股東權益報酬率", value=roe_str, help="公司以股東權益創造盈餘的比率；需搭配產業特性及財報期間判讀。"); st.caption(f"📢 {roe_src}")
+                        with gc4: st.metric(label="📖 每股淨值", value=bv_str, help="公司帳面資產扣除負債後，平均分配到每一股的金額；不等於股票的市場價格。"); st.caption(f"📢 {bv_src}")
+                        with gc5: st.metric(label="⚖️ 股價淨值比 (PB)", value=pb_str, help="顯示目前股價相對每股帳面價值的倍數；產業間差異大，跨產業比較要小心。"); st.caption("缺每股淨值，未計算。" if pb_val is None else f"圖表價格日 {quote.as_of:%Y-%m-%d} ÷ 每股淨值")
                     else:
                         gc1, gc2, gc3, gc4, gc5 = st.columns(5)
                         with gc1: st.metric(label=f"⚡ {current_price_label}", value=f"{price_val:,.2f}", delta=f"{change:+.2f} ({change_pct:+.2f}%)" if len(df_chart) > 1 else None, help="價格與漲跌以圖表目前選取的週期為準，最新一筆資料可能有延遲。")
@@ -476,15 +484,24 @@ def render_stock_diagnosis(
                     with diag_c1:
                         st.markdown(compact_core_html, unsafe_allow_html=True)
                         st.caption("研究比對分數不是勝率、報酬預測或買賣建議。")
-                        with st.expander("QARP 財報與股利資料", expanded=True):
+                        with st.expander("GVI／QARP 財報與股利資料", expanded=True):
+                            st.write(f"GVI：{gvi_str}" + (f"（缺 {gvi_gap}）" if gvi_gap else ""))
+                            st.write(f"ROE：{roe_str}｜{roe_src}")
+                            st.write(f"每股淨值：{bv_str}｜{bv_src}")
+                            st.write(f"PB：{pb_str}" + ("（缺每股淨值）" if pb_val is None else
+                                     f"｜採用 {quote.as_of:%Y-%m-%d} 圖表價格"))
+                            st.caption(f"基本面快取更新：{cache_time_str}。快取時間不是財報期間。")
                             for name, metric, digits, suffix in (
-                                ("自由現金流", qarp.cash_flow, 0, ""),
+                                ("自由現金流", qarp.cash_flow, 2, ""),
                                 ("自由現金流收益率", qarp.cash_flow_yield, 2, "%"),
                                 ("本益成長比（PEG）", qarp.peg, 2, ""),
                                 ("近 12 個月現金股利殖利率", qarp.dividend_yield, 2, "%"),
                             ):
                                 value = (f"{metric.value:,.{digits}f}{suffix}" if metric.value is not None
                                          else "資料不足／不適用")
+                                if name == "自由現金流" and metric.value is not None:
+                                    currency = info_obj_main.get("financialCurrency") or "幣別來源未提供"
+                                    value += f"（{currency}）"
                                 st.write(f"{name}：{value}")
                                 st.caption(metric.detail())
                             st.caption("殖利率僅供參考，不是 QARP 篩選門檻；財報資料為目前可取得資料，不適用於歷史時點回測。")

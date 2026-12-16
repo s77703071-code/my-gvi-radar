@@ -7,6 +7,7 @@ from .dividend import (
     _finite_number,
 )
 from .futures_positions import render_taifex_positions
+from .institutional_source_status import InstitutionalSource, institutional_source_notice
 from .result_layout import display_iso_date
 from .market_data import (
     TDCC_DISTRIBUTION_URL,
@@ -45,6 +46,16 @@ def render_chip_flow(auth_user, df_chart, selected_stock, selected_tf):
                 inst_trades, inst_shares, inst_errors = fetch_institutional_market_data()
             institutional_trade = inst_trades.get(stock_code)
             issued_shares = inst_shares.get(stock_code)
+            market = "上櫃" if selected_stock.endswith(".TWO") else "上市"
+            if institutional_trade is not None and institutional_trade.get("市場") != market:
+                institutional_trade = None
+                issued_shares = None
+            trade_source = InstitutionalSource.TPEX_TRADES if market == "上櫃" else InstitutionalSource.TWSE_TRADES
+            selected_issues = [issue for issue in inst_errors if getattr(issue,"source",None) == trade_source]
+            if notice := institutional_source_notice(selected_issues):
+                st.warning(notice)
+            elif institutional_trade is None:
+                st.info(f"{trade_source.value}未提供 {stock_code} 可核對的資料列。缺資料不等於買賣超為零。")
         daily_volume = None
         trade_date = _normalize_chip_trade_date(institutional_trade.get('日期')) if institutional_trade else None
         if selected_tf == "1日" and trade_date and "Volume" in price_history.columns:
@@ -52,8 +63,12 @@ def render_chip_flow(auth_user, df_chart, selected_stock, selected_tf):
                 if _normalize_chip_trade_date(index_value) == trade_date:
                     daily_volume = _finite_number(volume_value)
                     break
-        if is_taiwan_stock:
-            save_chip_flow_observation(stock_code, institutional_trade, issued_shares, daily_volume)
+        if is_taiwan_stock and institutional_trade and trade_date:
+            if st.button("記錄本次官方法人觀察", key=f"save_chip_flow_{selected_stock}"):
+                if save_chip_flow_observation(stock_code,institutional_trade,issued_shares,daily_volume):
+                    st.success(f"已記錄 {trade_date} 的官方資料。")
+                else:
+                    st.warning("這筆官方觀察未能保存。")
 
         flow_summary = build_chip_flow_summary(price_history, institutional_trade, issued_shares, selected_tf)
         flow_cards = [
@@ -75,8 +90,6 @@ def render_chip_flow(auth_user, df_chart, selected_stock, selected_tf):
 
         if available_statuses:
             st.info("簡單看：" + "；".join(available_statuses) + "。這些是近期市場狀況描述，不是單獨的買進或賣出訊號。")
-        if selected_stock.endswith(('.TW', '.TWO')) and inst_errors:
-            st.caption("法人來源目前未完整回傳；上方只顯示實際取得的資料。")
         st.caption("價格趨勢使用近 20 筆收盤價；成交熱度比較近 5 筆與前段平均成交量；法人方向使用官方當日三大法人資料。各項期間不同，請分開解讀。")
 
         if institutional_trade:
@@ -97,6 +110,11 @@ def render_chip_flow(auth_user, df_chart, selected_stock, selected_tf):
         st.markdown("#### 📚 法人累積觀察（本系統開始記錄後）")
         history = load_chip_flow_observations(stock_code) if is_taiwan_stock else pd.DataFrame()
         if not history.empty:
+            history = history[history["market"].eq(market)]
+        if not history.empty:
+            if institutional_trade is None:
+                last_day = display_iso_date(history.iloc[0]["trade_date"])
+                st.caption(f"最後一筆已記錄的官方資料：{last_day}。這是歷史觀察，不代替本次報表。")
             complete_history = history.dropna(subset=["foreign_net", "trust_net", "dealer_net"])
             st.caption(
                 f"目前記錄 {len(history)} 個交易日，其中 {len(complete_history)} 筆含完整三大法人資料。"
@@ -153,7 +171,7 @@ def render_chip_flow(auth_user, df_chart, selected_stock, selected_tf):
             st.dataframe(pd.DataFrame(investor_period_rows), hide_index=True, use_container_width=True)
             st.caption("上表按法人分開計算；成交量占比只在資料庫有同日線成交量時顯示。買賣超是交易流量，不能直接解讀為持股增加或未來漲跌。")
         elif is_taiwan_stock:
-            st.info("資料累積中：成功取得每日官方資料後會依股票與交易日保存，足夠筆數前不顯示 5／20 筆合計。")
+            st.info("目前沒有已記錄的觀察。讀到官方資料後可按「記錄本次官方法人觀察」；足夠筆數前不顯示 5／20 筆合計。")
         else:
             st.info("法人累積觀察僅適用台股。")
 

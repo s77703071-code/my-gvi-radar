@@ -1,6 +1,7 @@
 """Three-radar stock scanning controls and ranked results."""
 
 from dataclasses import replace
+from datetime import date, datetime, timezone
 import pandas as pd
 import sqlite3
 from time import monotonic
@@ -21,6 +22,7 @@ from .radar_factor_view import render_financial_study, render_momentum_study
 from .radar_watch_view import render_radar_watches
 from .radar_risk import RiskFinding, risk_status
 from .market_source_diagnostics import source_failure_kind
+from .us_closes import recent_sessions
 from .radar_scan import _company_info, evaluate_radar_scan
 from .radars import (
     filter_radar_matches,
@@ -138,6 +140,41 @@ def _render_scan_audit(audit):
                 st.caption(f"策略評分：{item['total_score']:.1f} 分")
             if item["details"]:
                 st.dataframe(item["details"], width="stretch", hide_index=True)
+
+
+def _render_us_daily_coverage(price_dates):
+    """Check the scan's Yahoo daily-bar labels against the latest completed US session."""
+    try:
+        sessions = recent_sessions(datetime.now(timezone.utc))
+        expected = sessions[0][0] if sessions else None
+    except (ValueError, ImportError, IndexError):
+        expected = None
+    if expected is None:
+        st.caption("美股日線來源：Yahoo Finance（非正式收盤）。目前無法核對最近已收盤交易日。")
+        return
+    st.caption(
+        f"美股日線來源：Yahoo Finance（非正式收盤）｜紐約最近已收盤交易日：{expected:%Y-%m-%d}。"
+        "每次按掃描重抓資料；供應商更新時間可能落後。"
+    )
+    rows = []
+    for symbol, raw in price_dates.items():
+        try:
+            observed = date.fromisoformat(raw) if raw else None
+        except (TypeError, ValueError):
+            observed = None
+        if observed == expected:
+            continue
+        if observed is None:
+            status = "本次未取得可核對的日線"
+        elif observed < expected:
+            status = "早於最近已收盤交易日"
+        else:
+            status = "日期較新，可能仍在盤中，並非已核對收盤"
+        rows.append({"股票代碼": symbol, "行情日期": raw or "待核對", "狀態": status})
+    if rows:
+        st.warning(f"美股日線有 {len(rows)} 檔日期未與最近已收盤交易日一致；排名仍使用本次實際取得的資料。")
+        with st.expander("核對美股日線日期"):
+            st.dataframe(rows, hide_index=True, width="stretch")
 
 
 def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, account=None):
@@ -275,8 +312,10 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, 
         else:
             st.caption("技術指標回測完成後，條件勝率與報酬建議會出現在此處；紀錄保留於目前工作階段。")
 
-    def render_stock_screen_results(result_view, title, qarp_summary=None, audit=None, generation=0):
+    def render_stock_screen_results(result_view, title, qarp_summary=None, audit=None, generation=0, us_price_dates=None):
         st.markdown(f"#### {title}（依已啟用研究條件排名，最多 20 檔）")
+        if us_price_dates is not None:
+            _render_us_daily_coverage(us_price_dates)
         if audit is not None:
             _render_scan_audit(audit)
         if qarp_summary is not None:
@@ -317,7 +356,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, 
                 result_view, key=f"stock_screen_result_card:{generation}", label="選擇要查看的雷達標的",
                 title_fields=("排名", "股票代碼", "股票名稱", "策略評分"),
                 primary=("排名", "股票代碼", "股票名稱", "目前股價", "期末或快取價格", "價格依據",
-                         "策略評分", "風險狀態", "行情日期"),
+                         "策略評分", "風險狀態", "行情日期", "行情來源"),
             )
         else:
             selected_row = choose_table_result(result_view, key=f"stock_screen_results_table:{generation}",
@@ -330,7 +369,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, 
         else:
             st.session_state.pop("stock_screen_selected_ticker", None)
 
-    def load_data_from_sqlite_and_render(filter_list, title, progress_region, is_custom_mode=False):
+    def load_data_from_sqlite_and_render(filter_list, title, progress_region, is_custom_mode=False, us_market=False):
         st.session_state["stock_screen_result"] = None
         st.session_state.pop(RADAR_EVIDENCE_KEY,None)
         captures = {}
@@ -412,6 +451,9 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, 
                     price_label = "期末或快取價格"
                 raw_portfolio.append({
                     "價格依據": observation.price_basis,
+                    "行情來源": ("Yahoo Finance 歷史 K 棒（非正式收盤）"
+                                  if observation.evidence.dates != "待核對" else
+                                  "先前行情快取（資料日待核對）" if observation.price is not None else "未取得"),
                     "行情日期": display_iso_date(None if observation.evidence.dates == "待核對"
                                                 else observation.evidence.dates),
                     '股票代碼': t, '股票名稱': ch_name, price_label: observation.price,
@@ -469,17 +511,23 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, 
             if strat_qarp: cols.extend(['自由現金流收益率', '本益成長比(PEG)', 'QARP 資料說明'])
             if not strat_gvi and not strat_momentum and not strat_qarp:
                 cols.extend(['GVI價值指標', '動能(創高距離)', '自由現金流收益率', '本益成長比(PEG)'])
-            cols.extend(('行情日期', '價量動能分數／變化', '風險狀態', '風險原因', '查核來源'))
+            cols.extend(('行情日期', '行情來源', '價量動能分數／變化', '風險狀態', '風險原因', '查核來源'))
 
             result = df_res[cols]
         else:
             result = pd.DataFrame(columns=['排名', '股票代碼', '股票名稱', '目前股價', '策略評分'])
+        us_price_dates = None
+        if us_market and selected_tf == "1日":
+            us_price_dates = dict.fromkeys(symbols)
+            us_price_dates.update({row["股票代碼"]: row["行情日期"] for row in raw_portfolio
+                                   if row["行情日期"] != "待核對"})
         st.session_state["stock_screen_result"] = {
+            "us_price_dates": us_price_dates,
             "view": result.copy(), "title": title, "qarp": qarp_summary, "audit": audit, "generation": generation,
             "criteria": (chosen, selected_tf), "owner": scope, "partial": partial,
             "custom_universe": tuple(symbols) if is_custom_mode else None,
         }
-        render_stock_screen_results(result, title, qarp_summary, audit, generation)
+        render_stock_screen_results(result, title, qarp_summary, audit, generation, us_price_dates)
 
     scan_triggered_this_run = False
     with scan_tab:
@@ -496,7 +544,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, 
             load_data_from_sqlite_and_render(AUTO_TW_UNIVERSE, "🇹🇼 台灣股市核心策略篩選結果", progress_region)
         elif scan_us:
             scan_triggered_this_run = True
-            load_data_from_sqlite_and_render(AUTO_US_UNIVERSE, "🇺🇸 美國股市核心策略篩選結果", progress_region)
+            load_data_from_sqlite_and_render(AUTO_US_UNIVERSE, "🇺🇸 美國股市核心策略篩選結果", progress_region, us_market=True)
         elif scan_custom:
             scan_triggered_this_run = True
             load_data_from_sqlite_and_render(custom_scan_list, "🎯 操盤手自訂名單策略篩選結果",
@@ -521,6 +569,6 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, 
                 render_stock_screen_results(
                     saved_screen_result["view"], saved_screen_result.get("title", "選股策略篩選結果"),
                     saved_screen_result.get("qarp"), saved_screen_result.get("audit"),
-                    saved_screen_result.get("generation", 0),
+                    saved_screen_result.get("generation", 0), saved_screen_result.get("us_price_dates"),
                 )
             _render_scan_evidence(scope)

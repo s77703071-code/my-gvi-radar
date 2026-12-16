@@ -178,14 +178,17 @@ def build_chip_flow_summary(price_history, institutional_trade=None, issued_shar
                 }
 
     net_keys = ["外資買賣超股數", "投信買賣超股數", "自營商買賣超股數"]
-    if institutional_trade and issued_shares and issued_shares > 0:
+    if institutional_trade:
         net_values = [_finite_number(institutional_trade.get(key)) for key in net_keys]
         if all(value is not None for value in net_values):
-            net_pct = sum(net_values) / float(issued_shares) * 100.0
-            direction = "法人當日偏買" if net_pct > 0 else "法人當日偏賣" if net_pct < 0 else "法人當日買賣接近"
+            total_net = sum(net_values)
+            direction = "法人當日偏買" if total_net > 0 else "法人當日偏賣" if total_net < 0 else "法人當日買賣接近"
+            shares = _finite_number(issued_shares)
+            ratio = (f"佔已發行股數 {total_net / shares * 100.0:+.4f}%。" if shares is not None and shares > 0
+                     else "發行股數暫缺，不計算股本占比。")
             summary["institutions"] = {
                 "status": direction,
-                "detail": f"三大法人合計買賣超佔已發行股數 {net_pct:+.4f}%；只看當日，單日變化不等於持股集中。",
+                "detail": f"三大法人合計買賣超 {total_net:+,.0f} 股。{ratio}單日變化不等於持股集中。",
             }
     return summary
 
@@ -378,7 +381,12 @@ def _read_institutional_market_sources():
                                 headers=headers, timeout=12)
         response.raise_for_status()
         payload = response.json()
-        for values in payload if isinstance(payload, list) else []:
+        if not isinstance(payload, list) or not payload:
+            raise ValueError("TPEx institutional feed did not return rows")
+        found_tpex = False
+        for values in payload:
+            if not isinstance(values, dict):
+                continue
             code = str(values.get('SecuritiesCompanyCode', '')).strip()
             if not code:
                 continue
@@ -390,11 +398,17 @@ def _read_institutional_market_sources():
             ts = _to_number(fields.get('SecuritiesInvestmentTrustCompanies-TotalSell'))
             db = _to_number(fields.get('Dealers-TotalBuy'))
             ds = _to_number(fields.get('Dealers-TotalSell'))
-            result[code] = {'日期': str(values.get('Date', '最新交易日')), '市場': '上櫃',
+            report_date = _normalize_chip_trade_date(values.get("Date"))
+            if not report_date or all(value is None for value in (fb,fs,tb,ts,db,ds)):
+                continue
+            found_tpex = True
+            result[code] = {'日期': report_date, '市場': '上櫃',
                 '股票名稱': str(values.get('CompanyName') or values.get('SecuritiesCompanyName') or values.get('公司名稱') or '').strip(),
                 '外資買進股數': fb, '外資賣出股數': fs, '外資買賣超股數': fb-fs if None not in (fb, fs) else None,
                 '投信買進股數': tb, '投信賣出股數': ts, '投信買賣超股數': tb-ts if None not in (tb, ts) else None,
                 '自營商買進股數': db, '自營商賣出股數': ds, '自營商買賣超股數': db-ds if None not in (db, ds) else None}
+        if not found_tpex:
+            raise ValueError("TPEx institutional feed did not return dated values")
     except Exception as exc:
         errors.append(source_read_issue(InstitutionalSource.TPEX_TRADES, exc))
 
@@ -1817,6 +1831,7 @@ STOCK_NAME_MAP = {
     '3293.TWO': '鈊象', '6121.TWO': '新普', '8069.TWO': '元太', '5483.TWO': '中美晶',
     '8299.TWO': '群聯', '3105.TWO': '穩懋', '3529.TWO': '力旺', '6488.TWO': '環球晶',
     '4966.TWO': '譜瑞-KY', '3264.TWO': '欣銓',
+    '1815.TWO': '富喬',  # TPEx company profile: ic.tpex.org.tw/company_basic.php?stk_code=1815
     'AAPL': '蘋果公司', 'NVDA': '輝達', 'MSFT': '微軟', 'GOOGL': '谷歌',
     'AMZN': '亞馬遜', 'META': '臉書META', 'TSLA': '特斯拉', 'TSM': '台積電ADR',
     'AMD': '超微半導體', 'AVGO': '博通', 'QCOM': '高通', 'INTC': '英特爾',
