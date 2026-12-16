@@ -16,7 +16,7 @@ from .quote_contract import MarketQuote, QuoteKind, QuoteStatus
 from .foundation import AccountScope, ServiceReadError, feature_enabled
 from .simulation_api import request_simulation_rpc
 from .storage import BASE_DIR
-from .taiwan_closes import EXCHANGES, TAIWAN_TICKER, eligible_day, latest_reports
+from .taiwan_closes import EXCHANGES, PRICE, TAIWAN_TICKER, eligible_day, latest_reports
 from .us_close_view import read_us_close, render_us_official_close
 from .us_closes import MARKETS, normalize_symbol
 
@@ -224,13 +224,36 @@ def fetch_taiwan_market_close(ticker):
     if not TAIWAN_TICKER.fullmatch(ticker):
         raise ValueError("未支援的台股標的")
     market = ticker.rsplit(".", 1)[-1]
-    for report in latest_reports(market):
-        if not report.closes:
-            continue
-        if ticker not in report.closes:
-            raise OfficialCloseMissing("最近交易日未提供此標的有效收盤價")
-        return OfficialClose(report.trading_day, report.closes[ticker], report.observed_at)
-    raise OfficialCloseMissing("暫無已確認的盤後資料")
+    try:
+        for report in latest_reports(market):
+            if not report.closes:
+                continue
+            if ticker not in report.closes:
+                raise OfficialCloseMissing("最近交易日未提供此標的有效收盤價")
+            return OfficialClose(report.trading_day, report.closes[ticker], report.observed_at)
+    except (ValueError, requests.RequestException):
+        if market != "TW":
+            raise
+    if market == "TW":
+        # Reconcile one listed stock from the exchange's other report, never from Yahoo.
+        observed = datetime.now(TAIPEI)
+        cutoff = eligible_day(observed)
+        code = ticker.split(".")[0]
+        rows = _twse_rows(code, cutoff, columns=("收盤價", "成交股數"))
+        if not any(day <= cutoff for day, _, _ in rows):
+            last_month = cutoff.replace(day=1) - timedelta(days=1)
+            rows += _twse_rows(code, last_month, columns=("收盤價", "成交股數"))
+        eligible = [(day, price, volume) for day, price, volume in rows if day <= cutoff]
+        if eligible and not any(day > observed.date() for day, _, _ in rows):
+            day = max(record[0] for record in eligible)
+            matched = [(price, volume) for row_day, price, volume in eligible if row_day == day]
+            if len(matched) == 1:
+                price, volume = (str(value).strip() for value in matched[0])
+                if (PRICE.fullmatch(price)
+                        and re.fullmatch(r"[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+", volume)
+                        and Decimal(price.replace(",", "")) > 0 and int(volume.replace(",", "")) > 0):
+                    return OfficialClose(day, Decimal(price.replace(",", "")), datetime.now(TAIPEI))
+    raise OfficialCloseMissing("暫無可核對的官方盤後收盤價")
 
 
 def read_taiwan_close(ticker, account, *, expanded, previous=None, refresh=False):
@@ -265,7 +288,17 @@ def read_official_market_quote(ticker, account, *, refresh=False):
     return MarketQuote(ticker, "正式收盤服務", QuoteKind.OFFICIAL_CLOSE, QuoteStatus.UNAVAILABLE)
 
 
-def render_official_close(ticker, account=None):
+def _render_price_basis(chart_quote, ticker, official=None):
+    if chart_quote is None or chart_quote.symbol != ticker or chart_quote.as_of is None:
+        return
+    st.caption(f"圖表來源：{chart_quote.source}｜K 棒資料 {chart_quote.as_of:%Y-%m-%d}"
+               + ("｜沿用最後有效資料" if chart_quote.status is QuoteStatus.LAST_VALID else ""))
+    chart_day = chart_quote.as_of.date() if isinstance(chart_quote.as_of, datetime) else chart_quote.as_of
+    if official is not None and chart_day != official.as_of:
+        st.warning("正式盤後收盤與圖表 K 棒的日期不同，兩者不可直接比較；圖表未以正式價格補值。")
+
+
+def render_official_close(ticker, account=None, *, chart_quote=None):
     if feature_enabled("GVI_US_OFFICIAL_CLOSE"):
         try:
             us_symbol = normalize_symbol(ticker)
@@ -275,7 +308,11 @@ def render_official_close(ticker, account=None):
             render_us_official_close(us_symbol, account)
             return
     expanded = feature_enabled("GVI_TAIWAN_MARKET_CLOSES")
-    if not (TAIWAN_TICKER.fullmatch(ticker) if expanded else ticker in PILOT_SOURCES):
+    if not TAIWAN_TICKER.fullmatch(ticker):
+        return
+    if not expanded and ticker not in PILOT_SOURCES:
+        st.info(f"{ticker} 正式收盤價未開放：此環境目前只提供 2330.TW、3293.TWO 試行。")
+        _render_price_basis(chart_quote, ticker)
         return
     key = f"official_close_{'market' if expanded else 'pilot'}_{ticker}"
     st.markdown("#### 台股正式收盤價" if expanded else "#### 台股正式收盤價｜試行")
@@ -296,11 +333,13 @@ def render_official_close(ticker, account=None):
     quote = official_close_market_quote(ticker, close, error)
     if quote.status is QuoteStatus.UNAVAILABLE:
         st.info(f"正式收盤價資料暫缺 · {quote.source} · {error or '等待發布'}")
+        _render_price_basis(chart_quote, ticker)
         return
     st.metric(f"{ticker} 正式收盤價", f"NT$ {quote.price:,.2f}")
     observed = quote.retrieved_at.astimezone(TAIPEI)
     st.caption(f"{quote.source} · 交易日 {quote.as_of:%Y-%m-%d} · "
                f"取得時間 {observed:%Y-%m-%d %H:%M:%S}（台北）")
+    _render_price_basis(chart_quote, ticker, quote)
     if quote.status is QuoteStatus.LAST_VALID:
         st.warning(f"{error}。顯示最後有效收盤價。")
     elif quote.as_of < now.date():

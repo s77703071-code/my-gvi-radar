@@ -103,3 +103,19 @@ class WatchlistConfirmationTest(TestCase):
         self.assertEqual(app.session_state["test_saves"], [(("",) * 12, 3)])
         self.assertFalse(app.success)
         self.assertTrue(any("雲端已儲存 0 檔" in item.value for item in app.caption))
+
+    def test_aliases_save_once_as_canonical_slots_and_unknowns_remain_for_review(self):
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_string(_WATCHLIST_UI).run()
+        app.session_state["test_draft"] = ["2603", "2603.TW", "3293", "9999"] + [""] * 8
+        app.run()
+        self.assertTrue(any("2603 → 2603.TW" in item.value for item in app.caption))
+        self.assertTrue(any("草稿可掃描 3 檔" in item.value for item in app.caption))
+        self.assertTrue(any("9999" in item.value for item in app.warning))
+        self.assertTrue(app.button(key="trader_watchlist_save").disabled)
+        app.checkbox[0].check().run()
+        app.button(key="trader_watchlist_save").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["test_saves"],
+                         [(("2603.TW", "", "3293.TWO", "9999") + ("",) * 8, 3)])

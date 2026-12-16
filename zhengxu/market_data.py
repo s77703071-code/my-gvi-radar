@@ -462,6 +462,16 @@ def build_institutional_screen(trades, shares_by_code, tickers, investor, min_ne
 TRADER_WATCHLIST_DEFAULTS = ("2330.TW", "3293.TWO", "8069.TWO", "NVDA", "AAPL") + ("",) * 7
 
 
+def canonical_watch_symbol(value):
+    """Resolve only four-digit Taiwan codes with a unique internal catalog match."""
+    symbol = str(value or "").strip().upper()
+    if re.fullmatch(r"[0-9]{4}", symbol):
+        matches = [symbol + suffix for suffix in (".TW", ".TWO") if symbol + suffix in STOCK_NAME_MAP]
+        if len(matches) == 1:
+            return matches[0]
+    return symbol
+
+
 def get_trader_watchlist_symbols():
     """Read the watchlist across module reruns without depending on another page's local variable."""
     saved_values = st.session_state.get("trader_watchlist_values")
@@ -476,7 +486,7 @@ def get_trader_watchlist_symbols():
 
     normalized = []
     for value in source_values:
-        ticker = str(value or "").strip().upper()
+        ticker = canonical_watch_symbol(value)
         if ticker and ticker not in normalized:
             normalized.append(ticker)
     return normalized
