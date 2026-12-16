@@ -14,6 +14,7 @@ import streamlit as st
 from .backtest import (
     compute_kline_indicator_frame,
 )
+from .chart_language import candlestick_hover, chart_label, trace_hover
 from .chart_tools import (
     render_plotly_delete_hotkey,
 )
@@ -49,6 +50,7 @@ def render_chart_workspace(fig, user_id, ticker, label="個股 K 線與技術指
 def daily_candlestick(prices, label):
     return go.Candlestick(x=prices.index,open=prices["Open"],high=prices["High"],
                           low=prices["Low"],close=prices["Close"],name=label,
+                          text=candlestick_hover(prices, prices.index), hoverinfo="text",
                           increasing_line_color="#d14a42",decreasing_line_color="#177957")
 
 
@@ -134,8 +136,8 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
     legacy_chart = st.checkbox("原有圖表與舊標記", key="show_legacy_chart", help="切回原本介面查看先前的畫線與文字標記。")
     if df_chart.attrs.get("quote_caption"):
         st.caption(df_chart.attrs["quote_caption"])
-    selected_indicator_text = ", ".join(selected_chart_indicators) if selected_chart_indicators else "未選擇"
-    selected_overlay_text = ", ".join(selected_chart_overlays) if selected_chart_overlays else "未選擇"
+    selected_indicator_text = "、".join(map(chart_label, selected_chart_indicators)) if selected_chart_indicators else "未選擇"
+    selected_overlay_text = "、".join(map(chart_label, selected_chart_overlays)) if selected_chart_overlays else "未選擇"
     st.caption(
         f"目前 K 線時間軸：{selected_tf}；副圖：{selected_indicator_text}；"
         f"圖上疊加：{selected_overlay_text}。各指標週期依目前 K 線級別計算。"
@@ -207,7 +209,8 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
         name="K線",
         increasing_line_color='#ef5350', # 漲紅
         decreasing_line_color='#26a69a', # 跌綠
-        hovertext=[f"日期：{d}" for d in date_strings]
+        text=candlestick_hover(df_chart, date_strings, intraday="分鐘" in selected_tf),
+        hoverinfo="text"
     ), row=1, col=1)
 
     # 均線繪製
@@ -220,7 +223,7 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
                 x=date_strings[-len(ma_list):],
                 y=ma_list,
                 mode='lines',
-                name=f'{p}MA',
+                name=f'{p} 期均線',
                 line=dict(color=c, width=1.5)
             ), row=1, col=1)
 
@@ -257,7 +260,7 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
             ema_series = df_chart["Close"].ewm(span=ema_period, adjust=False).mean()
             fig.add_trace(go.Scatter(
                 x=date_strings, y=ema_series.to_numpy().flatten().tolist(),
-                mode="lines", name=ema_label,
+                mode="lines", name=chart_label(ema_label),
                 line=dict(color=ema_color, width=1.7),
             ), row=1, col=1)
 
@@ -289,18 +292,18 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
             if indicator_name == "KD":
                 fig.add_trace(go.Scatter(
                     x=date_strings, y=indicator_frame['K'].to_numpy().flatten().tolist(),
-                    mode='lines', name='K', line=dict(color='#F59E0B', width=1.7),
+                    mode='lines', name='快線', line=dict(color='#F59E0B', width=1.7),
                 ), row=indicator_row, col=1)
                 fig.add_trace(go.Scatter(
                     x=date_strings, y=indicator_frame['D'].to_numpy().flatten().tolist(),
-                    mode='lines', name='D', line=dict(color='#38BDF8', width=1.7),
+                    mode='lines', name='慢線', line=dict(color='#38BDF8', width=1.7),
                 ), row=indicator_row, col=1)
                 for threshold in (20, 80):
                     fig.add_hline(
                         y=threshold, row=indicator_row, col=1,
                         line=dict(color='rgba(148,163,184,0.45)', dash='dot', width=1),
                     )
-                fig.update_yaxes(title_text="KD（K／D）", range=[0, 100], row=indicator_row, col=1)
+                fig.update_yaxes(title_text="隨機指標", range=[0, 100], row=indicator_row, col=1)
             elif indicator_name == "MACD":
                 macd_histogram = indicator_frame['DIF'] - indicator_frame['DEM']
                 macd_colors = [
@@ -309,11 +312,11 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
                 ]
                 fig.add_trace(go.Bar(
                     x=date_strings, y=macd_histogram.to_numpy().flatten().tolist(),
-                    name='MACD 柱狀', marker_color=macd_colors, opacity=0.55,
+                    name='動能柱', marker_color=macd_colors, opacity=0.55,
                 ), row=indicator_row, col=1)
                 fig.add_trace(go.Scatter(
                     x=date_strings, y=indicator_frame['DIF'].to_numpy().flatten().tolist(),
-                    mode='lines', name='DIF', line=dict(color='#F59E0B', width=1.6),
+                    mode='lines', name='均線差', line=dict(color='#F59E0B', width=1.6),
                 ), row=indicator_row, col=1)
                 fig.add_trace(go.Scatter(
                     x=date_strings, y=indicator_frame['DEM'].to_numpy().flatten().tolist(),
@@ -323,11 +326,11 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
                     y=0, row=indicator_row, col=1,
                     line=dict(color='rgba(148,163,184,0.55)', dash='dot', width=1),
                 )
-                fig.update_yaxes(title_text="MACD", row=indicator_row, col=1)
+                fig.update_yaxes(title_text="指數平滑異同平均線", row=indicator_row, col=1)
             elif indicator_name == "RSI":
                 fig.add_trace(go.Scatter(
                     x=date_strings, y=indicator_frame['RSI'].to_numpy().flatten().tolist(),
-                    mode='lines', name='RSI(14)', line=dict(color='#A78BFA', width=1.8),
+                    mode='lines', name='相對強弱指標（14）', line=dict(color='#A78BFA', width=1.8),
                 ), row=indicator_row, col=1)
                 for threshold in (30, 50, 70):
                     fig.add_hline(
@@ -338,46 +341,46 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
                             width=1,
                         ),
                     )
-                fig.update_yaxes(title_text="RSI（14）", range=[0, 100], row=indicator_row, col=1)
+                fig.update_yaxes(title_text="相對強弱指標（14）", range=[0, 100], row=indicator_row, col=1)
             elif indicator_name == "BIAS（乖離率）":
                 fig.add_trace(go.Scatter(
                     x=date_strings, y=indicator_frame["BIAS"].to_numpy().flatten().tolist(),
-                    mode="lines", name="BIAS（20）", line=dict(color="#34D399", width=1.8),
+                    mode="lines", name="均線乖離率（20）", line=dict(color="#34D399", width=1.8),
                 ), row=indicator_row, col=1)
                 for threshold in (-5, 0, 5):
                     fig.add_hline(
                         y=threshold, row=indicator_row, col=1,
                         line=dict(color="rgba(148,163,184,0.45)", dash="dot", width=1),
                     )
-                fig.update_yaxes(title_text="BIAS（20，%）", ticksuffix="%", row=indicator_row, col=1)
+                fig.update_yaxes(title_text="均線乖離率（20，%）", ticksuffix="%", row=indicator_row, col=1)
             elif indicator_name == "ATR（波動幅度）":
                 fig.add_trace(go.Scatter(
                     x=date_strings, y=indicator_frame["ATR"].to_numpy().flatten().tolist(),
-                    mode="lines", name="ATR（14）", line=dict(color="#FB923C", width=1.8),
+                    mode="lines", name="平均真實波幅（14）", line=dict(color="#FB923C", width=1.8),
                 ), row=indicator_row, col=1)
-                fig.update_yaxes(title_text="ATR（14）", row=indicator_row, col=1)
+                fig.update_yaxes(title_text="平均真實波幅（14）", row=indicator_row, col=1)
             elif indicator_name == "OBV（能量潮）":
                 fig.add_trace(go.Scatter(
                     x=date_strings, y=indicator_frame["OBV"].to_numpy().flatten().tolist(),
-                    mode="lines", name="OBV", line=dict(color="#22D3EE", width=1.8),
+                    mode="lines", name="能量潮", line=dict(color="#22D3EE", width=1.8),
                 ), row=indicator_row, col=1)
-                fig.update_yaxes(title_text="OBV（累積量）", row=indicator_row, col=1)
+                fig.update_yaxes(title_text="能量潮（累積量）", row=indicator_row, col=1)
             elif indicator_name == "CCI（順勢指標）":
                 fig.add_trace(go.Scatter(
                     x=date_strings, y=indicator_frame["CCI"].to_numpy().flatten().tolist(),
-                    mode="lines", name="CCI（20）", line=dict(color="#C084FC", width=1.8),
+                    mode="lines", name="順勢指標（20）", line=dict(color="#C084FC", width=1.8),
                 ), row=indicator_row, col=1)
                 for threshold in (-100, 0, 100):
                     fig.add_hline(
                         y=threshold, row=indicator_row, col=1,
                         line=dict(color="rgba(148,163,184,0.45)", dash="dot", width=1),
                     )
-                fig.update_yaxes(title_text="CCI（20）", row=indicator_row, col=1)
+                fig.update_yaxes(title_text="順勢指標（20）", row=indicator_row, col=1)
             elif indicator_name == "ADX（趨勢強度）":
                 for column_name, line_name, line_color in (
-                    ("ADX", "ADX（趨勢強度）", "#F59E0B"),
-                    ("PLUS_DI", "+DI（上升方向）", "#34D399"),
-                    ("MINUS_DI", "−DI（下降方向）", "#F87171"),
+                    ("ADX", "趨勢強度", "#F59E0B"),
+                    ("PLUS_DI", "上升方向線", "#34D399"),
+                    ("MINUS_DI", "下降方向線", "#F87171"),
                 ):
                     fig.add_trace(go.Scatter(
                         x=date_strings, y=indicator_frame[column_name].to_numpy().flatten().tolist(),
@@ -387,15 +390,19 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
                     y=20, row=indicator_row, col=1,
                     line=dict(color="rgba(148,163,184,0.55)", dash="dot", width=1),
                 )
-                fig.update_yaxes(title_text="DMI／ADX", range=[0, 100], row=indicator_row, col=1)
+                fig.update_yaxes(title_text="方向動向與趨勢強度", range=[0, 100], row=indicator_row, col=1)
             fig.update_yaxes(
                 side="right", showgrid=True, gridcolor="rgba(128,128,128,0.2)",
                 row=indicator_row, col=1,
             )
 
+    for trace in fig.data:
+        if trace.type != "candlestick":
+            trace.hovertemplate = trace_hover(
+                date_strings, trace.name, intraday="分鐘" in selected_tf, whole_numbers=trace.name == "成交量")
     # 🚀 排版設定與畫線/文字預設色彩配置
     chart_x_axes = {}
-    bottom_axis_context = selected_chart_indicators[-1] if selected_chart_indicators else "成交量"
+    bottom_axis_context = chart_label(selected_chart_indicators[-1]) if selected_chart_indicators else "成交量"
     time_axis_title = f"週期：{selected_tf}｜{bottom_axis_context}"
     for axis_index in range(1, chart_rows + 1):
         axis_name = "xaxis" if axis_index == 1 else f"xaxis{axis_index}"
@@ -478,7 +485,7 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
     fig.update_layout(meta={"codex_chart_key": chart_key})
     if ma_header_values:
         ma_header_html = "".join(
-            f"<span style=\"color:{html.escape(color, quote=True)};font-weight:700;white-space:nowrap;\">■ MA{period}: {value:,.2f}</span>"
+            f"<span style=\"color:{html.escape(color, quote=True)};font-weight:700;white-space:nowrap;\">■ {period} 期均線： {value:,.2f}</span>"
             for period, color, value in ma_header_values
         )
         st.markdown(
@@ -507,6 +514,7 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
             ],
             'displayModeBar': True, # 強制固定顯示右上角 ModeBar 工具列
             'displaylogo': False,
+            'locale': 'zh-TW',
             'editable': True,
             # Keep drawing/shape dragging, but never expose fixed chart
             # labels or annotation source text as editable prompts.
@@ -524,6 +532,6 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
     )
     render_plotly_delete_hotkey(st, chart_key, clear_revision)
     st.caption(
-        "線條可先點選邊界再按工具列橡皮擦，電腦也可在圖表內按 Delete；"
+        "線條可先點選邊界再按工具列橡皮擦，電腦也可在圖表內按刪除鍵；"
         "新增文字可在文字設定中個別刪除。清除全部會移除畫線與輸入式文字標記。"
     )

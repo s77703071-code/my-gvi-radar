@@ -3,11 +3,14 @@
 import json
 import pandas as pd
 
+from .chart_language import LEGACY_TOOLS_ZH
+
 
 def render_plotly_delete_hotkey(st, chart_key, clear_revision=0):
     """Persist drawn Plotly shapes and keep erase controls working after reruns."""
     encoded_key = json.dumps(str(chart_key)).replace("<", "\\u003c")
     encoded_revision = json.dumps(int(clear_revision))
+    tool_translations = json.dumps({label.lower(): zh for label, zh in LEGACY_TOOLS_ZH.items()}, ensure_ascii=False)
     st.iframe(f"""
     <style>
       body {{ margin: 0; font-family: sans-serif; color: #173B2C; background: transparent; }}
@@ -28,6 +31,22 @@ def render_plotly_delete_hotkey(st, chart_key, clear_revision=0):
         const hostDocument = hostWindow.document;
         const chartKey = {encoded_key};
         const clearRevision = {encoded_revision};
+        const toolTranslations = {tool_translations};
+        const localToolNames = Object.values(toolTranslations).concat("圖表工具");
+        const toolbarFields = ["data-title", "aria-label", "title"];
+        const translateToolbar = (graph) => {{
+          graph.querySelectorAll(".modebar-btn").forEach((button) => {{
+            const raw = toolbarFields.map((key) => button.getAttribute(key)).find(
+              (value) => value && !localToolNames.includes(value)) || "";
+            const key = raw.trim().toLowerCase();
+            if (key.includes("erase") && key.includes("shape")) button.dataset.zhengxuErase = "1";
+            const label = toolTranslations[key] || toolbarFields.map((name) => button.getAttribute(name))
+              .find((value) => localToolNames.includes(value)) || "圖表工具";
+            toolbarFields.forEach((name) => {{
+              if (button.getAttribute(name) !== label) button.setAttribute(name, label);
+            }});
+          }});
+        }};
         hostWindow.__plotlyShapeDeleteKeys = hostWindow.__plotlyShapeDeleteKeys || {{}};
         const state = hostWindow.__plotlyShapeDeleteKeys[chartKey] || {{ overChart: false, graph: null }};
         hostWindow.__plotlyShapeDeleteKeys[chartKey] = state;
@@ -68,7 +87,7 @@ def render_plotly_delete_hotkey(st, chart_key, clear_revision=0):
           }}
           shapes.forEach((shape, index) => {{
             const button = document.createElement('button');
-            const kind = shape.type || 'shape';
+            const kind = ({{line: '線條', rect: '矩形', circle: '橢圓', path: '畫筆'}})[shape.type] || '標線';
             button.textContent = `刪除第 ${{index + 1}} 條（${{kind}}）`;
             button.setAttribute('aria-label', `刪除第 ${{index + 1}} 條標線`);
             button.addEventListener('click', () => {{
@@ -86,8 +105,13 @@ def render_plotly_delete_hotkey(st, chart_key, clear_revision=0):
         const attachGraph = () => {{
           const graph = findGraph();
           if (!graph) {{ state.graph = null; return false; }}
+          translateToolbar(graph);
           if (state.graph === graph) {{ renderShapeControls(); return true; }}
           state.graph = graph;
+          if (state.toolbarObserver) state.toolbarObserver.disconnect();
+          state.toolbarObserver = new hostWindow.MutationObserver(() => translateToolbar(graph));
+          state.toolbarObserver.observe(graph, {{ childList: true, subtree: true, attributes: true,
+                                                attributeFilter: toolbarFields }});
           if (storage) {{
             try {{
               const saved = storage.getItem(storageKey);
@@ -122,7 +146,7 @@ def render_plotly_delete_hotkey(st, chart_key, clear_revision=0):
             const eraseButton = graph && Array.from(graph.querySelectorAll('.modebar-btn')).find((button) => {{
               const label = [button.getAttribute('data-title'), button.getAttribute('aria-label'), button.getAttribute('title')]
                 .filter(Boolean).join(' ').toLowerCase();
-              return label.includes('erase') && label.includes('shape');
+              return button.dataset.zhengxuErase === '1' || (label.includes('erase') && label.includes('shape'));
             }});
             if (eraseButton) {{ event.preventDefault(); eraseButton.click(); }}
           }}, true);
