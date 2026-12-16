@@ -9,7 +9,7 @@ import streamlit as st
 import yfinance as yf
 
 from .account_research_notes import render_research_notes
-from .account_watchlist import render_watchlist_save
+from .watchlist_editor import render_watchlist_editor
 from .chart_quotes import download_chart_history
 from .edgar_financial_view import render_edgar_financials
 from .taiwan_radar_book import TaiwanRadarBooks
@@ -40,9 +40,7 @@ from .market_data import (
     AUTO_TW_UNIVERSE,
     AUTO_US_UNIVERSE,
     STOCK_NAME_MAP,
-    TRADER_WATCHLIST_DEFAULTS,
     calculate_chip_and_backtest,
-    canonical_watch_symbol,
     is_cache_valid,
     legacy_gvi_inputs,
     signature_save_to_db,
@@ -235,40 +233,11 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, 
 
     with watch_tab:
         render_radar_watches(account)
-        st.markdown("#### ✍️ 操盤手自訂觀察代碼掃描區")
-        st.caption("每個欄位輸入一檔股票代碼。台股上市請加 .TW、上櫃請加 .TWO；美股輸入代碼即可。下方掃描結果沿用台股／美股核心池的明細欄位與策略評分方式。")
-        watch_defaults = TRADER_WATCHLIST_DEFAULTS
-        saved_watch_codes = list(st.session_state.get("trader_watchlist_values", watch_defaults))
-        sync_watch_widgets = bool(st.session_state.pop("trader_watchlist_sync_needed", False))
-        for watch_index in range(12):
-            watch_key = f"trader_watch_ticker_{watch_index + 1}"
-            if sync_watch_widgets or watch_key not in st.session_state:
-                st.session_state[watch_key] = saved_watch_codes[watch_index]
-        watch_columns = st.columns(3)
-        custom_scan_list = []
-        duplicate_watch_codes = []
-        for watch_index in range(12):
-            with watch_columns[watch_index % 3]:
-                watch_code = st.text_input(
-                    f"觀察代碼 {watch_index + 1}",
-                    placeholder="例如 2330.TW 或 NVDA",
-                    key=f"trader_watch_ticker_{watch_index + 1}",
-                ).strip().upper()
-            ticker = canonical_watch_symbol(watch_code)
-            if ticker:
-                if ticker in custom_scan_list:
-                    duplicate_watch_codes.append(ticker)
-                else:
-                    custom_scan_list.append(ticker)
-        st.session_state["trader_watchlist_values"] = [
-            str(st.session_state.get(f"trader_watch_ticker_{index + 1}", watch_defaults[index])).strip().upper()
-            for index in range(12)
-        ]
-        render_watchlist_save(account, st.session_state["trader_watchlist_values"])
+        custom_scan_list = render_watchlist_editor(account)
+        scan_from_watch = st.button("掃描自訂觀察名單", key="trader_watchlist_scan",
+                                    type="primary", disabled=not custom_scan_list)
+        watch_results = st.container()
         render_research_notes(account, "watch", {code: code for code in custom_scan_list})
-        if duplicate_watch_codes:
-            st.caption("重複代碼已自動略過：" + "、".join(dict.fromkeys(duplicate_watch_codes)))
-        st.caption(f"自訂掃描使用已離開欄位的草稿，去重後 {len(custom_scan_list)} 檔；不等於雲端已儲存檔數。")
 
         coach_history = st.session_state.get("trader_backtest_history", [])
         if coach_history:
@@ -543,38 +512,48 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, 
         with col_btn2:
             scan_us = st.button("🇺🇸 掃描美股核心名單", type="secondary", use_container_width=True)
         with col_btn3:
-            scan_custom = st.button("🚀 掃描自訂觀察名單", type="primary", use_container_width=True)
+            scan_custom = st.button("🚀 掃描自訂觀察名單", key="radar_scan_custom",
+                                    type="primary", disabled=not custom_scan_list, use_container_width=True)
         progress_region = st.empty()
+        if scan_tw or scan_us or scan_custom or scan_from_watch:
+            st.session_state["trader_watchlist_scan_in_watch_tab"] = scan_from_watch
         if scan_tw:
             scan_triggered_this_run = True
             load_data_from_sqlite_and_render(AUTO_TW_UNIVERSE, "🇹🇼 台灣股市核心策略篩選結果", progress_region)
         elif scan_us:
             scan_triggered_this_run = True
             load_data_from_sqlite_and_render(AUTO_US_UNIVERSE, "🇺🇸 美國股市核心策略篩選結果", progress_region, us_market=True)
-        elif scan_custom:
+        elif scan_custom or scan_from_watch:
             scan_triggered_this_run = True
-            load_data_from_sqlite_and_render(custom_scan_list, "🎯 操盤手自訂名單策略篩選結果",
-                                             progress_region, is_custom_mode=True)
-        saved_screen_result = st.session_state.get("stock_screen_result")
-        criteria = ((strat_gvi, strat_momentum, strat_qarp), selected_tf)
-        has_saved_result = isinstance(saved_screen_result, dict) and isinstance(
-            saved_screen_result.get("view"), pd.DataFrame,
-        )
-        if has_saved_result and (
-            saved_screen_result.get("criteria") != criteria
-            or saved_screen_result.get("owner") != scope
-            or (saved_screen_result.get("custom_universe") is not None
-                and saved_screen_result["custom_universe"] != tuple(dict.fromkeys(custom_scan_list)))
-        ):
-            st.session_state.pop("stock_screen_selected_ticker", None)
-            st.info("目前勾選條件、週期、觀察名單或帳號與上次掃描不同。請重新執行；不顯示舊結果或舊證據。")
-        else:
-            if not scan_triggered_this_run and has_saved_result:
-                if notice := saved_screen_result.get("partial"):
-                    st.warning(notice)
-                render_stock_screen_results(
-                    saved_screen_result["view"], saved_screen_result.get("title", "選股策略篩選結果"),
-                    saved_screen_result.get("qarp"), saved_screen_result.get("audit"),
-                    saved_screen_result.get("generation", 0), saved_screen_result.get("us_price_dates"),
-                )
-            _render_scan_evidence(scope)
+            if scan_from_watch:
+                with watch_results:
+                    load_data_from_sqlite_and_render(custom_scan_list, "🎯 操盤手自訂名單策略篩選結果",
+                                                     st.empty(), is_custom_mode=True)
+            else:
+                load_data_from_sqlite_and_render(custom_scan_list, "🎯 操盤手自訂名單策略篩選結果",
+                                                 progress_region, is_custom_mode=True)
+        result_area = watch_results if st.session_state.get("trader_watchlist_scan_in_watch_tab") else st.container()
+        with result_area:
+            saved_screen_result = st.session_state.get("stock_screen_result")
+            criteria = ((strat_gvi, strat_momentum, strat_qarp), selected_tf)
+            has_saved_result = isinstance(saved_screen_result, dict) and isinstance(
+                saved_screen_result.get("view"), pd.DataFrame,
+            )
+            if has_saved_result and (
+                saved_screen_result.get("criteria") != criteria
+                or saved_screen_result.get("owner") != scope
+                or (saved_screen_result.get("custom_universe") is not None
+                    and saved_screen_result["custom_universe"] != tuple(dict.fromkeys(custom_scan_list)))
+            ):
+                st.session_state.pop("stock_screen_selected_ticker", None)
+                st.info("目前勾選條件、週期、觀察名單或帳號與上次掃描不同。請重新執行；不顯示舊結果或舊證據。")
+            else:
+                if not scan_triggered_this_run and has_saved_result:
+                    if notice := saved_screen_result.get("partial"):
+                        st.warning(notice)
+                    render_stock_screen_results(
+                        saved_screen_result["view"], saved_screen_result.get("title", "選股策略篩選結果"),
+                        saved_screen_result.get("qarp"), saved_screen_result.get("audit"),
+                        saved_screen_result.get("generation", 0), saved_screen_result.get("us_price_dates"),
+                    )
+                _render_scan_evidence(scope)
