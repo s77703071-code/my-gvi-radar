@@ -27,6 +27,7 @@ from .storage import (
     CACHE_TTL,
     DB_FILE,
 )
+from .institutional_market_cache import InstitutionalMarketCache
 from .institutional_source_status import InstitutionalFailure, InstitutionalIssue, InstitutionalSource, source_read_issue
 from .taiwan_index import TAIEX_SOURCE, read_taiex_history
 from .result_layout import display_iso_date
@@ -302,8 +303,20 @@ def load_chip_flow_observations(symbol, limit=20):
         return pd.DataFrame()
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def fetch_institutional_market_data():
+@st.cache_resource(show_spinner=False)
+def _institutional_market_cache():
+    return InstitutionalMarketCache()
+
+
+def fetch_institutional_market_data(*, retry=False):
+    return _institutional_market_cache().fetch(_read_institutional_market_sources, retry=retry)
+
+
+# Keep the explicit reset used by cold-start verification and isolated tests.
+fetch_institutional_market_data.clear = _institutional_market_cache.clear
+
+
+def _read_institutional_market_sources():
     """Fetch official latest daily institutional trades and issued share counts for TWSE/TPEx."""
     headers = {'User-Agent': 'Mozilla/5.0', 'Referer': 'https://www.twse.com.tw/'}
     result = {}
