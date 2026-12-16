@@ -68,7 +68,7 @@ def _source_amount(raw):
 
 
 def read_taiwan_statement(dataset, symbol, rows, observed_at):
-    source = SOURCES[dataset]
+    source = dataset if isinstance(dataset, StatementSource) else SOURCES[dataset]
     name = symbol.strip().upper()
     if not SYMBOL.fullmatch(name) or name.rpartition(".")[2]!=source.suffix:
         raise ValueError("財報來源與臺灣股票市場不相符。")
@@ -97,7 +97,7 @@ def read_taiwan_statement(dataset, symbol, rows, observed_at):
     values = tuple((label,_source_amount(row.get(label))) for label in source.fields)
     if all(value is None for _,value in values):
         return None
-    return TaiwanFinancialStatement(name,dataset,source.kind,year,quarter,table_date,observed_at,source.url,values)
+    return TaiwanFinancialStatement(name,dataset if isinstance(dataset, str) else source.suffix,source.kind,year,quarter,table_date,observed_at,source.url,values)
 
 
 def read_current_taiwan_financials(symbol, *, fetch=requests.get, clock=lambda:datetime.now(timezone.utc)):

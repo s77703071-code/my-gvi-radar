@@ -13,6 +13,7 @@ from .radar_research import RadarEvidence, capture_radar
 from .radar_risk import evaluate_radar_risk
 from .radars import calculate_gvi, calculate_momentum
 from .storage import CACHE_TTL
+from .taiwan_radar_book import TaiwanRadarBooks
 
 
 @dataclass(frozen=True)
@@ -28,7 +29,7 @@ def scan_radar_symbol(symbol, timeframe, history, company, chosen, *, now=None):
     """Run the same evaluation with a fresh company snapshot and no local database."""
     info = _company_info(company)
     market = read_market_snapshot(symbol, stock=company, info=info)
-    return evaluate_radar_scan(symbol,timeframe,history,market,company,chosen,info=info,now=now)
+    return evaluate_radar_scan(symbol,timeframe,history,market,company,chosen,info=info,now=now, official_books=TaiwanRadarBooks() if chosen[0] else None)
 
 
 def _company_info(company, report_source_issue=None):
@@ -41,7 +42,7 @@ def _company_info(company, report_source_issue=None):
     return {}
 
 
-def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, info=None, now=None, report_source_issue=None):
+def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, info=None, now=None, report_source_issue=None, official_books=None):
     if not isinstance(history.index, pd.DatetimeIndex) or history.empty:
         history = pd.DataFrame(columns=["Close","Volume"], index=pd.DatetimeIndex([]))
     if isinstance(history.columns, pd.MultiIndex):
@@ -54,11 +55,24 @@ def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, inf
     price = known_price if known_price is not None and known_price > 0 else None
     info = _company_info(company, report_source_issue) if info is None else info
     bad_book, bad_roe = legacy_gvi_inputs(row.get("bv_source"), row.get("roe_source"))
+    bv_source = row.get("bv_source")
+    roe_source = row.get("roe_source")
+    taiwan = symbol.endswith((".TW", ".TWO"))
+    if taiwan:
+        bad_book = bad_book or bv_source == "TWSE/TPEx 同資料日收盤與 PB 估算值"
+        bad_roe = bad_roe or roe_source == "TWSE/TPEx 同資料日 PB/PE代理值"
     book = None if bad_book else _finite_number(row.get("book_value"))
-    if book is None:
+    book_source = bv_source if book is not None and book > 0 and isinstance(bv_source, str) else ""
+    if book is None or book <= 0:
         book = _finite_number(info.get("bookValue"))
+        if book is not None and book > 0:
+            book_source = "Yahoo Finance 公司資料（財報期間未提供）"
+        elif taiwan and official_books is not None:
+            book, book_source = official_books.read(
+                symbol, closes.index[-1].date() if len(closes) else None, report_source_issue
+            )
     roe = None if bad_roe else parse_roe(row.get("roe"))
-    roe_source = "" if bad_roe else row.get("roe_source") or ""
+    roe_source = roe_source if roe is not None and isinstance(roe_source, str) else ""
     if roe is None:
         roe = parse_roe(info.get("returnOnEquity"))
         if roe is not None:
@@ -83,11 +97,11 @@ def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, inf
         price_basis = "缺有效價格"
     evidence = capture_radar(symbol,timeframe,dates,chosen,(gvi,momentum,yield_pct,peg),findings,previous)
     return RadarScan(bars,price,price_basis,evidence,{
-        "book_value": row.get("bv_source") if isinstance(row.get("bv_source"), str) else "",
+        "book_value": book_source,
         "roe": roe_source if isinstance(roe_source, str) else "",
         "gvi": "、".join(label for label, missing in (
-            ("缺有效股價", price is None), ("缺正值每股淨值", book is None or book <= 0),
-            ("缺有效 ROE", roe is None),
+            ("缺有效股價", price is None), (f"缺正值每股淨值（{book_source or 'Yahoo Finance 未提供有效值'}）", book is None or book <= 0),
+            ("缺有效 ROE（不使用 P/B ÷ P/E 代理）" if taiwan else "缺有效 ROE", roe is None),
             ("舊版估值欄位需重新查核", (bad_book and book is None) or (bad_roe and roe is None)),
         ) if missing),
         "free_cash_flow": fcf_source,

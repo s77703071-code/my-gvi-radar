@@ -170,11 +170,13 @@ def radar_scan_audit(rows, universe, ranked, chosen, *, skipped=None, issues=Non
                     notes.append(f"{label} 未達 {threshold}")
                 placement = rating.get(percentile) if percentile else None
                 suffix = "%" if key in ("mo_raw", "fcf_raw") else ""
+                provenance = raw.get("每股淨值查核來源") if key == "gvi_raw" else None
                 details.append({
                     "已選條件": label, "資料": (
                         f"{value:.4f}" if key == "gvi_raw" else f"{value:.2f}{suffix}"
                     ) if has_value else "資料不足",
                     "門檻": threshold, "判定": rule_result,
+                    "每股淨值來源": provenance if isinstance(provenance, str) else "",
                     "子分數（滿分 100）": (
                         f"{placement * 100:.2f}" if pd.notna(placement)
                         else "只作門檻" if percentile is None else "未排名"

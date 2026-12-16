@@ -12,6 +12,7 @@ from .account_research_notes import render_research_notes
 from .account_watchlist import render_watchlist_save
 from .chart_quotes import download_chart_history
 from .edgar_financial_view import render_edgar_financials
+from .taiwan_radar_book import TaiwanRadarBooks
 from .taiwan_financial_view import render_taiwan_financials
 from .taiwan_valuation_view import render_taiwan_valuation_history
 from .foundation import AccountScope, feature_enabled
@@ -392,6 +393,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, 
                             for symbol in symbols)
             st.session_state[RADAR_EVIDENCE_KEY] = (scope,captures)
         budget = monotonic() + 45.0
+        official_books = TaiwanRadarBooks() if strat_gvi else None
         progress = progress_region.progress(0.0, text=f"準備掃描 {len(symbols)} 檔；正在讀取資料。")
         conn = sqlite3.connect(DB_FILE)
         try: df_db = pd.read_sql_query("SELECT * FROM market_data", conn)
@@ -437,7 +439,8 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, 
                         report_issue("Yahoo Finance 歷史 K 棒", "來源未提供資料")
                     df_hist = pd.DataFrame(columns=["Close", "Low", "Volume"], index=pd.DatetimeIndex([]))
                 observation = evaluate_radar_scan(t, selected_tf, df_hist, row, company, chosen,
-                                                  info=info, report_source_issue=report_issue)
+                                                  info=info, report_source_issue=report_issue,
+                                                  official_books=official_books)
                 gvi_live,momentum_value,fcf_yield,peg_val = observation.evidence.values
                 risk_findings = observation.evidence.findings
                 try:
@@ -465,6 +468,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, 
                     '本益成長比(PEG)': peg_val,
                     'QARP 資料說明': observation.sources['qarp'],
                     'GVI 資料說明': observation.sources['gvi'],
+                    '每股淨值查核來源': observation.sources['book_value'],
                     '價量動能分數／變化': chip_status_text,
                     '風險狀態': risk_status(risk_findings),
                     '風險原因': "；".join(finding.reason for finding in risk_findings),
