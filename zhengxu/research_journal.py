@@ -55,6 +55,14 @@ def research_snapshot(run, decision, ai_analysis):
 
 
 def _journal_request(account, method, *, params=None, payload=None):
+    return research_table_request(account, "gvi_research_journal", method, params=params, payload=payload)
+
+
+def research_table_request(account, table, method, *, params=None, payload=None, representation=False):
+    methods = {"gvi_research_journal": {"GET", "POST"},
+               "gvi_research_drafts": {"GET", "POST", "PATCH", "DELETE"}}
+    if method not in methods.get(table, ()):
+        raise ValueError("Unknown research table or action")
     try:
         scope = AccountScope.from_session(account)
     except ValueError as error:
@@ -66,10 +74,13 @@ def _journal_request(account, method, *, params=None, payload=None):
     project = re.fullmatch(r"https://([a-z0-9]+)\.supabase\.co", url)
     if project is None or not _dual_grid_public_api_key(key, project.group(1)):
         raise ServiceReadError(403)
+    headers = {"apikey": key, "Authorization": f"Bearer {token}"}
+    if representation:
+        headers["Prefer"] = "return=representation"
     try:
         return requests.request(
-            method, f"{url}/rest/v1/gvi_research_journal", params=params, json=payload,
-            headers={"apikey": key, "Authorization": f"Bearer {token}"},
+            method, f"{url}/rest/v1/{table}", params=params, json=payload,
+            headers=headers,
             timeout=(5, 12), allow_redirects=False,
         )
     except requests.RequestException as error:
