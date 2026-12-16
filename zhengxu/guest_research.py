@@ -1,20 +1,20 @@
 """Read-only visitor workbench: public price bars and bounded calculations, no account APIs."""
-from datetime import datetime
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-import yfinance as yf
 
 from .backtest import analyze_indicator_backtest, compute_backtest_indicators, run_strategy_backtest
 from .chart_view import daily_candlestick
 from .guest_access import GUEST_MODULES
+from .guest_prices import DATASET, LICENSE, read_twse_public
 
-POOL = {"2330.TW": "台積電", "2603.TW": "長榮", "2207.TW": "和泰車", "3293.TWO": "鈊象"}
+POOL = {"2330.TW": "台積電", "2603.TW": "長榮", "2207.TW": "和泰車", "2395.TW": "研華"}
 COLUMNS = ["Open", "High", "Low", "Close", "Volume"]
-SOURCE = "Yahoo Finance 歷史調整日線（非官方即時價、非未調整收盤）"
+SOURCE = "證期局／臺灣證券交易所盤後個股日成交（開放資料集 11549，未還原日線）"
 ACTIONS = tuple(GUEST_MODULES.values())
 CAPITAL = 100_000.0
 
@@ -39,28 +39,22 @@ def _verified_bars(raw, today):
     return frame.tail(260)
 
 
-@st.cache_data(ttl=900, max_entries=8, show_spinner=False)
-def _load_price_window(symbol, taipei_day):
-    # Only called with an allowlisted name and the server's own date, never user-supplied vendor parameters.
-    try:
-        raw=yf.download(symbol,period="1y",interval="1d",auto_adjust=True,progress=False,threads=False,timeout=6)
-    except Exception:
-        return pd.DataFrame(columns=COLUMNS)
-    return _verified_bars(raw, pd.Timestamp(taipei_day))
-
-
 def read_prices(symbol):
     if symbol not in POOL:
         raise ValueError("標的不在公開試用名單。")
-    return _load_price_window(symbol, datetime.now(ZoneInfo("Asia/Taipei")).date().isoformat())
+    clock=datetime.now(ZoneInfo("Asia/Taipei"))
+    today=clock.date()
+    last=today if clock.time()>=time(13,40) else today-timedelta(days=1)
+    reports=read_twse_public(tuple(code[:-3] for code in POOL),last.isoformat())
+    return _verified_bars(reports[symbol],pd.Timestamp(last)+pd.Timedelta(days=1))
 
 
 def _market_view(symbol, prices):
     if prices.empty:
         st.info("目前沒有可用日線；不顯示範例行情替代真實資料。")
         return
-    st.metric("最近可用調整收盤（新台幣）", f"{prices['Close'].iloc[-1]:,.2f}")
-    st.caption(f"資料源：{SOURCE}｜資料日：{prices.index[-1]:%Y-%m-%d}｜不含當日未完成行情。")
+    st.metric("最近可用盤後收盤（新台幣）", f"{prices['Close'].iloc[-1]:,.2f}")
+    st.caption(f"資料源：{SOURCE}｜資料日：{prices.index[-1]:%Y-%m-%d}｜不是即時價。")
     plot=go.Figure(daily_candlestick(prices.tail(90), symbol))
     plot.update_layout(xaxis_rangeslider_visible=False, margin=dict(l=12,r=12,t=8,b=22), height=380)
     plot.update_xaxes(tickformat="%Y-%m-%d", hoverformat="%Y-%m-%d")
@@ -71,14 +65,16 @@ def _screen_view(window, data):
     passed, failed, missing = [],0,[]
     for symbol,name in POOL.items():
         prices=data[symbol]
-        if len(prices) < window:
+        minimum = window or 1
+        if len(prices) < minimum:
             missing.append(symbol)
             continue
         current=float(prices["Close"].iloc[-1])
-        ma=float(prices["Close"].tail(window).mean())
-        if current > ma:
-            passed.append({"代碼":symbol,"名稱":name,"調整收盤":current,
-                           "均價":round(ma,2),"資料日":prices.index[-1].date().isoformat()})
+        reference = float(prices["Close"].tail(window).mean() if window else prices["Open"].iloc[-1])
+        if current > reference:
+            passed.append({"代碼":symbol,"名稱":name,"盤後收盤":current,
+                           "均價" if window else "當日開盤":round(reference,2),
+                           "資料日":prices.index[-1].date().isoformat()})
         else:
             failed+=1
     st.caption(f"母體 {len(POOL)} 檔｜符合 {len(passed)}｜未達條件 {failed}｜資料不足 {len(missing)}。來源：{SOURCE}。")
@@ -92,7 +88,7 @@ def _screen_view(window, data):
 
 def _backtest_view(symbol,window,prices):
     if len(prices) < max(60,window+2):
-        st.info("可用日線不足，沒有執行回測。")
+        st.info("至少需 60 根已封存日線；可用資料不足，沒有執行回測。")
         return
     calc=compute_backtest_indicators(prices,ma_entry_p=window,ma_exit_p=window)
     quiet={k:"停用" for k in ("kd_mode","macd_mode","vol_mode","rsi_mode","bb_mode")}
@@ -105,7 +101,7 @@ def _backtest_view(symbol,window,prices):
         st.info("資料不足以計算報酬。")
         return
     st.caption(f"資料源：{SOURCE}｜期間：{dates[0]} 至 {dates[-1]}｜{len(dates)} 根日 K。")
-    st.caption(f"規則：收盤穿越 MA{window}，下一根開盤模擬成交；示例本金 NT$100,000，手續費 0.1425%、賣出稅 0.3%、滑價 0.05%。這是歷史研究，非委託模擬或收益保證。")
+    st.caption(f"規則：收盤穿越 MA{window}，下一根開盤模擬成交；示例本金 NT$100,000，手續費 0.1425%、賣出稅 0.3%、滑價 0.05%。這是未還原價的價格比較，不含配息、分割或除權息調整，非委託模擬或收益保證。")
     row=result["strategy_metrics"]
     baseline=result["benchmark_metrics"]
     table=[{"策略":"均線進出","總報酬":f"{row['cumulative_return']:+.2%}",
@@ -121,6 +117,7 @@ def render_guest_research(allowed):
         st.info("訪客工具目前未開放。")
         return
     st.subheader("公開研究工具 · 免登入")
+    st.caption(f"資料提供：金融監督管理委員會證券期貨局／臺灣證券交易所，[個股日成交資訊]({DATASET})，[政府資料開放授權條款第 1 版]({LICENSE})。")
     st.caption("使用歷史市場資料與實際計算；首批限定 4 檔台股。只保留本次操作，不建立帳號、不儲存個人資料，也不呼叫 AI。")
     action=st.radio("公開工具",available,key="guest_research_action",horizontal=True)
     if action not in available:
@@ -130,7 +127,10 @@ def render_guest_research(allowed):
     if action != ACTIONS[1]:
         symbol=st.selectbox("股票",tuple(POOL),format_func=lambda s:f"{POOL[s]}（{s}）",key="guest_research_symbol")
     window=20
-    if action != ACTIONS[0]:
+    if action == ACTIONS[1]:
+        screen = {0:"收盤高於當日開盤",20:"收盤高於 MA20",60:"收盤高於 MA60"}
+        window=st.selectbox("篩選條件",tuple(screen),format_func=screen.get,key="guest_research_screen")
+    elif action == ACTIONS[2]:
         window=st.selectbox("均線天數",(20,60),key="guest_research_window")
     selection=(action,symbol,window)
     if st.button("執行公開工具",key="guest_research_run",type="primary"):

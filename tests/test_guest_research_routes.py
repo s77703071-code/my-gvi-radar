@@ -35,7 +35,7 @@ def test_signed_out_can_chart_screen_backtest_without_account_io(monkeypatch):
         app.button(key="guest_research_run").click().run()
         assert not app.exception
         assert len(app.get("plotly_chart")) == 1
-        assert any("歷史調整日線" in item.value for item in app.caption)
+        assert any("未還原日線" in item.value for item in app.caption)
         assert prices.call_count == 1
         app.run()
         assert prices.call_count == 1
@@ -70,7 +70,7 @@ def test_flag_off_and_login_remain_separate(monkeypatch):
 
 
 def test_invalid_symbol_and_unfinished_or_invalid_bars_never_present():
-    with patch.object(guest,"_load_price_window") as fetch:
+    with patch.object(guest,"read_twse_public") as fetch:
         with pytest.raises(ValueError):
             guest.read_prices("unapproved")
         fetch.assert_not_called()
@@ -112,3 +112,13 @@ def test_public_manifest_does_not_accept_server_unknown_modules_or_member_data()
         assert get.call_args.kwargs["headers"]=={"apikey":"sb_publishable_fixture"}
         get.return_value.status_code=503
         assert guest_access.read_guest_modes()==frozenset()
+
+
+def test_twse_licensed_dataset_parses_one_dated_file_and_rejects_mixed_days():
+    from zhengxu.guest_prices import parse_open_data
+    raw=("日期,證券代號,開盤價,最高價,最低價,收盤價,成交股數\n"
+         '1151215,2330,"1,100",1110,1090,1110,"10,000"\n').encode()
+    day, rows=parse_open_data(raw, ("2330",))
+    assert day.isoformat()=="2026-12-15" and rows.loc["2330","Open"]==1100
+    with pytest.raises(ValueError):
+        parse_open_data(raw+b"1151216,2603,200,210,199,210,1000\n",("2330","2603"))
