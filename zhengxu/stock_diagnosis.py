@@ -337,6 +337,7 @@ def render_stock_diagnosis(
                 if show_tactical_panel or show_radar_comparison:
                     render_stock_quote_card(
                         selected_stock, price_val, df_chart.attrs["quote_caption"], currency=quote.currency,
+                        slot="diagnosis",
                         delta=f"{change:+.2f}（{change_pct:+.2f}%）" if len(df_chart) > 1 else None,
                     )
                 if show_tactical_panel:

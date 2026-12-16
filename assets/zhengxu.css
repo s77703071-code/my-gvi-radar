@@ -150,3 +150,11 @@
 [class*="st-key-platform_view_"] [data-testid="stElementContainer"][data-stale="true"] {
     display: none !important;
 }
+
+/* Keep touches on the page until the legacy chart is explicitly enabled. */
+@media (max-width: 590px), (pointer: coarse) {
+    .st-key-legacy_chart_page_scroll [data-testid="stPlotlyChart"],
+    .st-key-legacy_chart_page_scroll [data-testid="stPlotlyChart"] * {
+        pointer-events: none !important;
+    }
+}

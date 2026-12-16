@@ -5,6 +5,9 @@
   body { margin: 0; font: 14px system-ui, sans-serif; background: #f2f7f3; color: #173b2c; }
   #workspace { display: grid; grid-template-columns: max-content minmax(0, 1fr); border: 1px solid #c5dbcd; border-radius: 12px; overflow: hidden; }
   #tools { display: grid; align-content: start; gap: 5px; padding: 8px; background: #e1efe6; }
+  #plot-region { position: relative; min-width: 0; }
+  #page-scroll-layer { position: absolute; inset: 0; z-index: 10; touch-action: pan-y; }
+  #page-scroll-layer[hidden] { display: none; }
   #chart { width: 100%; min-width: 0; background: white; }
   #settings { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; }
   button, select, input { min-height: 34px; border: 1px solid #aac6b5; background: white; color: #173b2c; border-radius: 6px; padding: 4px 8px; font: inherit; }
@@ -17,7 +20,7 @@
   @media (max-width: 590px) {
     #workspace { grid-template-columns: minmax(0, 1fr); }
     #tools { display: flex; min-width: 0; overflow-x: auto; }
-    #chart { touch-action: pan-y; }
+    #plot-region:not([data-mode="scroll"]) #chart { touch-action: none; }
     #settings { gap: 6px; min-width: 0; overflow-wrap: anywhere; }
     #settings > label { min-width: 0; max-width: 100%; }
     #settings input[type=text] { width: min(160px, 48vw); }
@@ -27,7 +30,8 @@
 <body>
 <div id="workspace">
   <div id="tools" role="group" aria-label="畫線工具">
-    <button type="button" data-tool="pan" aria-pressed="true">平移</button>
+    <button type="button" data-tool="scroll" aria-pressed="false">滑頁</button>
+    <button type="button" data-tool="pan" aria-pressed="false">平移</button>
     <button type="button" data-tool="crosshair" aria-pressed="false">十字游標</button>
     <button type="button" data-tool="zoom" aria-pressed="false">框選縮放</button>
     <button type="button" data-tool="drawline" aria-pressed="false">趨勢線</button>
@@ -37,7 +41,10 @@
     <button type="button" data-tool="drawopenpath" aria-pressed="false">畫筆</button>
     <button type="button" data-tool="note" aria-pressed="false">文字</button>
   </div>
-  <div id="chart" role="region" aria-label="個股 K 線與技術指標"></div>
+  <div id="plot-region">
+    <div id="chart" role="region" aria-label="個股 K 線與技術指標"></div>
+    <div id="page-scroll-layer" aria-hidden="true" hidden></div>
+  </div>
   <div id="settings">
     <label>標記 <select id="selection"><option value="">選擇標記</option></select></label>
     <label>顏色 <input id="color" type="color" value="#d04d38"></label>
@@ -69,7 +76,11 @@
   const originalRanges = Object.fromEntries(Object.entries(figure.layout)
     .filter(([key, value]) => /^[xy]axis\d*$/.test(key) && value.range)
     .map(([key, value]) => [key + ".range", value.range]));
-  let mode = "pan";
+  const touchLayout = window.matchMedia("(max-width: 590px), (pointer: coarse)");
+  const scrollLayer = document.querySelector("#page-scroll-layer");
+  const plotRegion = document.querySelector("#plot-region");
+  const defaultMode = () => touchLayout.matches ? "scroll" : "pan";
+  let mode = defaultMode();
   let saveFailed = false;
   let message = "";
   let saved = {};
@@ -119,22 +130,32 @@
   const lineStyle = () => ({ color: color.value, width: Math.max(1, Math.min(8, Number(width.value) || 2)) });
   const escapeText = value => value.replace(/[&<>]/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[char]);
 
-  async function setMode(tool) {
+  function showMode(tool) {
     mode = tool;
+    plotRegion.dataset.mode = tool;
+    // Keep touch gestures off Plotly drag targets until a chart tool is chosen.
+    scrollLayer.hidden = tool !== "scroll";
     tools.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.tool === tool)));
-    const custom = tool === "horizontal" || tool === "note" || tool === "crosshair";
+    message = tool === "scroll" ? "滑頁模式：滑動不會移動圖表。需要調整圖表時請選平移或縮放。"
+      : tool === "horizontal" ? "點主圖選擇價位。" : tool === "note" ? "輸入文字後點主圖放置。" : "";
+  }
+
+  async function setMode(tool) {
+    showMode(tool);
+    const noDrag = ["scroll", "horizontal", "note", "crosshair"].includes(tool);
     await Plotly.relayout(graph, {
-      dragmode: custom ? "pan" : tool,
+      dragmode: noDrag ? false : tool,
       "xaxis.showspikes": tool === "crosshair",
       "yaxis.showspikes": tool === "crosshair",
       "newshape.line": lineStyle()
     });
-    message = tool === "horizontal" ? "點主圖選擇價位。" : tool === "note" ? "輸入文字後點主圖放置。" : "";
     tell();
   }
 
   try {
     figure.layout.autosize = true;
+    figure.layout.dragmode = mode === "scroll" ? false : mode;
+    showMode(mode);
     delete figure.layout.width;
     const width = graph.getBoundingClientRect().width;
     if (width && width < 480) {
@@ -167,6 +188,7 @@
     if (Object.keys(event).some(key => /^(shapes|annotations)(\[|$)/.test(key))) persist();
   });
   tools.forEach(button => button.addEventListener("click", () => setMode(button.dataset.tool)));
+  touchLayout.addEventListener?.("change", () => setMode(defaultMode()));
   [color, width].forEach(input => input.addEventListener("change", () =>
     Plotly.relayout(graph, {"newshape.line": lineStyle()})));
   picker.addEventListener("change", () => {
@@ -199,7 +221,7 @@
       await Plotly.relayout(graph, {annotations: [...(graph.layout.annotations || []), note]});
       noteInput.value = "";
     }
-    await setMode("pan");
+    await setMode(defaultMode());
   });
 
   function editSelected(deleteItem) {

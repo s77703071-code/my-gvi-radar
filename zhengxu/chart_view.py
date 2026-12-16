@@ -494,8 +494,8 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
             for period, color, value in ma_header_values
         )
         st.markdown(
-            "<div style=\"display:flex;flex-wrap:nowrap;gap:16px;align-items:center;"
-            "overflow-x:auto;white-space:nowrap;padding:7px 10px;margin:2px 0 6px;"
+            "<div class=\"chart-ma-legend\" style=\"display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;"
+            "padding:7px 10px;margin:2px 0 6px;"
             "border:1px solid rgba(148,163,184,.35);border-radius:8px;"
             "background:rgba(15,23,42,.55);font-size:.92rem;\">"
             f"{ma_header_html}</div>",
@@ -504,7 +504,12 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
     if not legacy_chart:
         render_chart_workspace(fig, auth_user["id"], selected_stock)
         return
-    st.plotly_chart(
+    touch_enabled = st.checkbox(
+        "允許原有圖表的手機手勢", key="legacy_chart_touch_enabled",
+        help="手機預設可滑頁。需要平移、縮放或畫線時再勾選；桌面操作不變。",
+    )
+    legacy_view = st.container(key="legacy_chart_touch_enabled_view" if touch_enabled else "legacy_chart_page_scroll")
+    legacy_view.plotly_chart(
         fig,
         use_container_width=True,
         key=chart_key,
