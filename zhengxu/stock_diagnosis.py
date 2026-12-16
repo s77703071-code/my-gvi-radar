@@ -25,6 +25,7 @@ from .backtest import (
 from .dividend import _finite_number
 from .official_close import TAIPEI
 from .stock_symbol_search import company_display_name
+from .stock_quote_display import render_stock_quote_card
 from .taiwan_radar_book import TaiwanRadarBooks
 from .taiwan_valuation_history import SYMBOL_RE, read_historical_valuations
 from .qarp import read_qarp_inputs
@@ -275,10 +276,10 @@ def render_stock_diagnosis(
                     st.caption("只顯示已結束且每月都有有效資料的週期。圖上日期為日曆期末。")
                 else:
                     quote_caption = f"{quote.source} · " + chart_time_label(quote.as_of, cfg["i"], selected_stock)
-                st.caption(quote_caption)
                 risk_history = df_chart.copy(deep=False)
                 df_chart, chip_status_text, _ = calculate_chip_and_backtest(selected_stock, df_chart, selected_tf)
                 df_chart.attrs["quote_caption"] = quote_caption + (" · 未更新，沿用最後有效資料" if quote_failed else "")
+                df_chart.attrs["quote_currency"] = quote.currency
 
                 # 📅 日期格式適應性調整
                 if "分鐘" in selected_tf:
@@ -298,7 +299,6 @@ def render_stock_diagnosis(
                     or info_obj_main.get('shortName')
                     or selected_stock
                 )
-                current_price_label = f"最新 K 棒價格 ({c_name} {selected_stock})"
                 price_val = float(df_chart['Close'].to_numpy().flatten()[-1])
                 is_tw_stock = ".TW" in selected_stock or ".TWO" in selected_stock
 
@@ -334,23 +334,25 @@ def render_stock_diagnosis(
                 pb_str = f"{pb_val:.2f} 倍" if pb_val is not None else "資料不足"
                 gvi_gap = "、".join(name for name, value in (("每股淨值", bv_val), ("ROE", roe_val)) if value is None)
 
+                if show_tactical_panel or show_radar_comparison:
+                    render_stock_quote_card(
+                        selected_stock, price_val, df_chart.attrs["quote_caption"], currency=quote.currency,
+                        delta=f"{change:+.2f}（{change_pct:+.2f}%）" if len(df_chart) > 1 else None,
+                    )
                 if show_tactical_panel:
                     st.markdown("### 🎛️ 戰術面板模式切換")
                     panel_mode = st.radio("選擇看盤模式：", ["📈 操盤/動能模式 (專注量價與短線動能)", "🏦 存股/價值模式 (專注基本面與估值)"], horizontal=True, label_visibility="collapsed")
 
                     if "價值" in panel_mode:
-                        gc1, gc2, gc3, gc4, gc5 = st.columns(5)
-                        with gc1:
-                            st.metric(label=f"💰 {current_price_label}", value=f"{price_val:,.2f} 元" if is_tw_stock else f"${price_val:,.2f}", help="以所選週期最後一根可用 K 棒為準，盤中數值可能變動。")
-                            st.caption(f"基本面快取更新 {cache_time_str}")
+                        gc2, gc3, gc4, gc5 = st.columns(4)
+                        st.caption(f"基本面快取更新：{cache_time_str}，不是個股行情時間。")
 
                         with gc2: st.metric(label="👑 GVI 成長價值", value=gvi_str, help="把帳面價值、目前股價與獲利能力放在一起估算的研究指標；公式假設目前 ROE 未來五年維持不變，這不是預測，且尚未證明能穩定改善績效。"); st.caption(f"缺少 {gvi_gap}，未計算。" if gvi_gap else "以已取得欄位重算。")
                         with gc3: st.metric(label="📊 ROE 股東權益報酬率", value=roe_str, help="公司以股東權益創造盈餘的比率；需搭配產業特性及財報期間判讀。"); st.caption(f"📢 {roe_src}")
                         with gc4: st.metric(label="📖 每股淨值", value=bv_str, help="公司帳面資產扣除負債後，平均分配到每一股的金額；不等於股票的市場價格。"); st.caption(f"📢 {bv_src}")
                         with gc5: st.metric(label="⚖️ 股價淨值比 (PB)", value=pb_str, help="顯示目前股價相對每股帳面價值的倍數；產業間差異大，跨產業比較要小心。"); st.caption(pb_src)
                     else:
-                        gc1, gc2, gc3, gc4, gc5 = st.columns(5)
-                        with gc1: st.metric(label=f"⚡ {current_price_label}", value=f"{price_val:,.2f}", delta=f"{change:+.2f} ({change_pct:+.2f}%)" if len(df_chart) > 1 else None, help="價格與漲跌以圖表目前選取的週期為準，最新一筆資料可能有延遲。")
+                        gc2, gc3, gc4, gc5 = st.columns(4)
                         with gc2: st.metric(label="🌊 最近一根 K 棒成交量", value=f"{vol_today:,.0f}", delta=f"量比: {vol_ratio:.2f}x", delta_color="normal" if vol_ratio >= 1 else "off", help="量比將最近一根 K 棒的成交量和近 5 根平均量比較；高於 1 表示比近期平均活躍，無法單獨辨別買賣方向。")
                         with gc3: st.metric(label="🎯 5根均線乖離率", value=f"{bias5:+.2f}%", delta="偏離大留意回檔" if abs(bias5) > 5 else "乖離正常", delta_color="inverse" if abs(bias5) > 5 else "off", help="最新收盤價相對近 5 根收盤均價的百分比差距；用來觀察短期偏離，不是反轉訊號。")
                         with gc4: st.metric(label="🔺 最近一根 K 棒最高價", value=f"{high_today:,.2f}", help="所選圖表週期中最新一根 K 棒的最高價。")
