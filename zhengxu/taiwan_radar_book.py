@@ -1,4 +1,4 @@
-"""Directly reported TWSE/TPEx general-industry book value, one fetch per market/scan."""
+"""Directly reported book values; bounded official reads by report category."""
 
 import csv
 import json
@@ -16,6 +16,20 @@ from .official_close import TAIPEI
 FEEDS = {
     "TW": ("TWSE 一般業資產負債表", "https://mopsfin.twse.com.tw/opendata/t187ap07_L_ci.csv"),
     "TWO": ("TPEx 一般業資產負債表", "https://mopsfin.twse.com.tw/opendata/t187ap07_O_ci.csv"),
+}
+# Explicitly cross-checked against the corresponding official table; do not
+# guess an industry from a numerical code or probe every category per stock.
+TW_VERIFIED_CATEGORIES = {
+    "2207.TW": "diversified",
+    "2881.TW": "financial_holding",
+    "2882.TW": "financial_holding",
+    "2891.TW": "financial_holding",
+}
+TW_CATEGORY_FEEDS = {
+    "diversified": ("TWSE 異業資產負債表 OpenAPI",
+                    "https://openapi.twse.com.tw/v1/opendata/t187ap07_L_mim"),
+    "financial_holding": ("TWSE 金控業資產負債表 OpenAPI",
+                          "https://openapi.twse.com.tw/v1/opendata/t187ap07_L_fh"),
 }
 HEADERS = ("公司代號", "出表日期", "年度", "季別", "每股參考淨值")
 
@@ -67,34 +81,36 @@ class TaiwanRadarBooks:
         if not SYMBOL.fullmatch(symbol):
             return None, "不適用官方一般業個股報表"
         market = symbol.rsplit(".", 1)[1]
-        source_name, url = FEEDS[market]
+        category = TW_VERIFIED_CATEGORIES.get(symbol)
+        cache_key = (market, category)
+        source_name, url = TW_CATEGORY_FEEDS[category] if category is not None else FEEDS[market]
         if bar_day is None:
             return None, f"{source_name}：價格日期不明，無法核對與財報時序"
-        if market not in self.markets:
+        if cache_key not in self.markets:
             # Prefer the official JSON route whose general-industry schema has
             # been verified on TWSE. TPEx retains the documented CSV route;
             # the TPEx JSON contract could not be verified from this host.
-            routes = [(source_name, url, False)]
-            if market == "TW":
+            routes = [(source_name, url, category is not None)]
+            if market == "TW" and category is None:
                 routes.insert(0, (f"{source_name} OpenAPI", SOURCES["twse_balance"].url, True))
             for name, route, via_json in routes:
                 try:
                     payload = _listed_rows(route, self.fetch, via_json=via_json)
-                    self.markets[market] = payload, self.clock(), None, name, route
+                    self.markets[cache_key] = payload, self.clock(), None, name, route
                     break
                 except (ValueError, csv.Error):
                     failure = "回應格式不符"
                 except (requests.RequestException, TimeoutError) as error:
                     failure = source_failure_kind(error)
-                self.markets[market] = None, None, failure, name, route
-        rows, observed, failure, source_name, url = self.markets[market]
+                self.markets[cache_key] = None, None, failure, name, route
+        rows, observed, failure, source_name, url = self.markets[cache_key]
         if failure:
             if report_issue is not None:
                 report_issue(source_name, failure)
             return None, f"{source_name}：{failure}"
         matches = rows.get(symbol.split(".")[0])
         if not matches:
-            return None, f"{source_name}：未列此代號（僅一般業）"
+            return None, f"{source_name}：未列此代號" + ("（僅一般業）" if category is None else "")
         try:
             # Use the existing ROC-date/quarter and number parser. Both catalog
             # CSVs have the same headers, unlike the exchange JSON APIs.
