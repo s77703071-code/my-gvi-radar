@@ -1,11 +1,13 @@
 """Evaluate the existing three-radar rules from observed market and company data."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import pandas as pd
 
 from .dividend import _finite_number
 from .qarp import read_qarp_inputs
+from .market_source_diagnostics import read_with_source_status
 from .market_data import legacy_gvi_inputs, parse_roe, read_market_snapshot
 from .radar_research import RadarEvidence, capture_radar
 from .radar_risk import evaluate_radar_risk
@@ -30,14 +32,13 @@ def scan_radar_symbol(symbol, timeframe, history, company, chosen, *, now=None):
 
 
 def _company_info(company, report_source_issue=None):
-    try:
-        return company.info or {}
-    except Exception as error:
-        if report_source_issue is not None:
-            import requests
-            is_timeout = isinstance(error, (requests.exceptions.Timeout, TimeoutError))
-            report_source_issue("Yahoo Finance 公司資料", "逾時" if is_timeout else "讀取失敗")
-        return {}
+    source = "Yahoo Finance 公司資料"
+    info, failure = read_with_source_status(lambda: company.info, source, report_source_issue)
+    if isinstance(info, Mapping):
+        return info
+    if failure is None and info is not None and report_source_issue is not None:
+        report_source_issue(source, "回應格式不符")
+    return {}
 
 
 def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, info=None, now=None, report_source_issue=None):
@@ -67,7 +68,8 @@ def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, inf
     previous = calculate_momentum(float(closes.iloc[-2]), closes.iloc[:-1]) if len(closes) > 50 else None
 
     cutoff = pd.Timestamp(now, unit="s", tz="UTC") if now is not None else None
-    qarp = read_qarp_inputs(company, info, cached_market_cap=row.get("mcap"), now=cutoff)
+    qarp = read_qarp_inputs(company, info, cached_market_cap=row.get("mcap"), now=cutoff,
+                            report_source_issue=report_source_issue)
     fcf, fcf_source = qarp.cash_flow.value, qarp.cash_flow.detail()
     yield_pct, peg = qarp.cash_flow_yield.value, qarp.peg.value
     findings = evaluate_radar_risk(
