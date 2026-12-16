@@ -91,5 +91,5 @@ def test_guest_login_private_modules_logout_and_second_account(monkeypatch):
     assert not any(PRIVATE in option for w in app.selectbox for option in w.options)
     assert private_reads[count:] and all(owner == B for owner in private_reads[count:])
     assert open_satellite().value == "觀察"
-    assert any("資料不足，僅觀察" in w.value for w in app.info)
+    assert any("資料不足，僅試算" in w.value for w in app.info)
     assert login_events == ["a@example.invalid", "b@example.invalid"]
