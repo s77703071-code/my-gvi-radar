@@ -177,15 +177,13 @@ def _submit_workbench_search():
 
 def _render_workbench_header(histories=None):
     with st.container(key="workbench_topbar"):
-        search, quotes = st.columns([1, 3], vertical_alignment="center")
-        with search:
-            with st.form("workbench_search", border=False):
-                st.text_input("搜尋股票代碼或名稱", placeholder="例：長榮、1815",
-                              key="workbench_search_input", label_visibility="collapsed")
-                st.form_submit_button("搜尋", on_click=_submit_workbench_search, width="stretch")
-            if error := st.session_state.get("workbench_search_error"):
-                st.warning(error)
-        with quotes.container(key="workbench_market_cards"):
+        # The search form is not a fraction of the market-card row on phones.
+        with st.form("workbench_search", border=False):
+            st.text_input("搜尋股票", placeholder="例：長榮、1815", key="workbench_search_input")
+            st.form_submit_button("搜尋", on_click=_submit_workbench_search, width="stretch")
+        if error := st.session_state.get("workbench_search_error"):
+            st.warning(error)
+        with st.container(key="workbench_market_cards"):
             _render_market_overview(compact=True, histories=histories)
 
 
@@ -482,14 +480,8 @@ def _render_investment_workbench(account, explanation_style):
             :is([data-testid="column"], [data-testid="stColumn"]) {
                 flex-basis: 100% !important; width: 100% !important; min-width: 100% !important;
             }
-            .st-key-workbench_topbar > [data-testid="stHorizontalBlock"] {
-                display: grid !important; grid-template-columns: minmax(0, 1fr); gap: .65rem;
-            }
             .st-key-workbench_market_cards [data-testid="stHorizontalBlock"] {
                 display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem;
-            }
-            .st-key-workbench_topbar [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
-                min-width: 0 !important; width: auto !important;
             }
             .st-key-workbench_market_cards [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
                 background: #fff; border: 1px solid #cadcd1; border-radius: 8px;

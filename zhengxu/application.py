@@ -98,10 +98,10 @@ def run():
                 st.warning("目前無法核對執行版本；請重啟隔離站後再驗收。")
                 st.stop()
             st.caption("本程序啟動時的來源指紋（SHA-256）")
-            st.code(_STARTUP_SOURCE, language=None)
+            st.code(_STARTUP_SOURCE, language=None, wrap_lines=True)
             if disk != _STARTUP_SOURCE:
                 st.caption("目前磁碟來源指紋（不代表正在執行）")
-                st.code(disk, language=None)
+                st.code(disk, language=None, wrap_lines=True)
                 st.error("磁碟原始碼已更新，但本程序尚未重啟。請重啟後再驗收；本次不開放操作。")
                 st.stop()
     reset_dividend_source_cache()

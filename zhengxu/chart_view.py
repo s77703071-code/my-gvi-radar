@@ -14,6 +14,7 @@ import streamlit as st
 from .backtest import (
     compute_kline_indicator_frame,
 )
+from .stock_quote_display import render_stock_quote_card
 from .chart_language import candlestick_hover, chart_label, trace_hover
 from .chart_tools import (
     render_plotly_delete_hotkey,
@@ -57,7 +58,7 @@ def daily_candlestick(prices, label):
 def _render_legacy_marking_controls(auth_user, selected_stock, selected_tf):
     with st.expander("🧭 K 線圖快速操作指南", expanded=False):
         st.markdown(
-            "- **縮放與移動：**電腦用滑鼠滾輪縮放、按住拖曳平移；手機用雙指縮放、單指拖曳。\n"
+            "- **縮放與移動：**電腦用圖表縮放工具，按住拖曳平移；手機用雙指縮放、單指拖曳。\n"
             "- **畫線或標記：**使用圖表右上角工具列；也可以用下方文字標記輸入文字與顏色。\n"
             "- **刪除標記：**圖表下方可刪除線條；文字標記可在文字設定中個別刪除；清除全部會一併移除。"
         )
@@ -134,8 +135,9 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
     chart_top_margin = 72
     st.subheader(f"📊 {c_name}（{selected_stock}）K 線與成交量")
     legacy_chart = st.checkbox("原有圖表與舊標記", key="show_legacy_chart", help="切回原本介面查看先前的畫線與文字標記。")
-    if df_chart.attrs.get("quote_caption"):
-        st.caption(df_chart.attrs["quote_caption"])
+    if (latest_price := _finite_number(df_chart["Close"].iloc[-1])) is not None:
+        render_stock_quote_card(selected_stock, latest_price, df_chart.attrs.get("quote_caption"),
+                                currency=df_chart.attrs.get("quote_currency"))
     selected_indicator_text = "、".join(map(chart_label, selected_chart_indicators)) if selected_chart_indicators else "未選擇"
     selected_overlay_text = "、".join(map(chart_label, selected_chart_overlays)) if selected_chart_overlays else "未選擇"
     st.caption(
@@ -437,7 +439,7 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
         ),
         editrevision=int(st.session_state.get(f"shape_clear_revision_{auth_user['id']}_{selected_stock}_{selected_tf}", 0)),
         height=chart_height,
-            margin=dict(l=16, r=20, t=chart_top_margin, b=60),
+            margin=dict(l=16, r=90, t=chart_top_margin, b=60),
         dragmode='pan',
         showlegend=False,
         yaxis=dict(showgrid=True, gridcolor="rgba(128,128,128,0.2)", side="right", title="股價",
@@ -460,6 +462,9 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
     )
     # Plotly needs room for both right-hand tick labels and translated axis titles.
     fig.update_yaxes(automargin=True, tickfont=dict(size=10), title_standoff=8)
+    # Clamp only non-negative price and volume axes, never momentum/return panels.
+    fig.update_yaxes(minallowed=0, ticklabeloverflow="allow", tickformat=",~f", row=1, col=1)
+    fig.update_yaxes(minallowed=0, ticklabeloverflow="allow", tickformat=",d", row=2, col=1)
     close_for_note = _finite_number(df_chart["Close"].iloc[-1])
     if close_for_note is not None and date_strings:
         note_y_offsets = [0, 20, -20, 40, -40, 60, -60]
@@ -526,7 +531,7 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
                 'legendText': False,
                 'colorbarTitleText': False,
             },
-            'scrollZoom': True,
+            'scrollZoom': False,
             'responsive': True
         }
     )

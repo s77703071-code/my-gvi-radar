@@ -117,6 +117,17 @@
     }
 }
 @media (max-width: 768px) {
+    [data-testid="stSidebar"][data-collapsed="false"] {
+        width: min(68vw, 260px) !important;
+        min-width: 0 !important;
+        max-width: min(68vw, 260px) !important;
+    }
+    .st-key-workbench_search, .st-key-workbench_search input,
+    .st-key-workbench_search [data-testid="stFormSubmitButton"] button {
+        min-width: 0;
+        width: 100%;
+    }
+    [class*="st-key-stock_quote_"] [data-testid="stCaptionContainer"] p { overflow-wrap: anywhere; }
     [data-testid="stMainBlockContainer"] { padding-inline: .65rem !important; }
     [data-testid="stRadio"] [role="radiogroup"] { flex-wrap: wrap; }
     [data-testid="stPlotlyChart"] { max-width: 100%; overflow-x: auto; }

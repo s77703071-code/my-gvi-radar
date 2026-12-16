@@ -16,7 +16,11 @@
   #status { flex-basis: 100%; color: #315342; }
   @media (max-width: 590px) {
     #workspace { grid-template-columns: minmax(0, 1fr); }
-    #tools { display: flex; overflow-x: auto; }
+    #tools { display: flex; min-width: 0; overflow-x: auto; }
+    #chart { touch-action: pan-y; }
+    #settings { gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+    #settings > label { min-width: 0; max-width: 100%; }
+    #settings input[type=text] { width: min(160px, 48vw); }
     #tools button { white-space: nowrap; min-height: 40px; }
   }
 </style></head>
@@ -130,13 +134,33 @@
   }
 
   try {
+    figure.layout.autosize = true;
+    delete figure.layout.width;
+    const width = graph.getBoundingClientRect().width;
+    if (width && width < 480) {
+      Object.entries(figure.layout).forEach(([key, axis]) => {
+        if (/^xaxis\d*$/.test(key) && axis.showticklabels) axis.nticks = 3;
+      });
+    }
     await Plotly.newPlot(graph, figure.data, figure.layout, {
-      displaylogo: false, responsive: true, scrollZoom: true,
+      displaylogo: false, responsive: true, scrollZoom: false,
       displayModeBar: false, edits: {annotationPosition: true}
     });
   } catch (_) {
     status.textContent = "圖表無法載入，請切換至原有圖表。";
     return;
+  }
+
+  if (typeof ResizeObserver === "function") {
+    let lastWidth = graph.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const width = graph.clientWidth;
+      if (width && Math.abs(width - lastWidth) > 1) {
+        lastWidth = width;
+        Plotly.Plots.resize(graph);
+      }
+    });
+    observer.observe(graph);
   }
 
   graph.on("plotly_relayout", event => {
