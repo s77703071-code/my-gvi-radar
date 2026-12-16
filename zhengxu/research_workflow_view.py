@@ -26,6 +26,7 @@ from .portfolio_research import DEMO_POSITIONS
 from .quote_contract import MarketQuote, QuoteKind, QuoteStatus
 from .radar_research import RADAR_HANDOFF_KEY
 from .research_ai import generate_content_with_retry
+from .research_drafts import FEATURE as DRAFT_FEATURE, render_research_drafts
 from .research_handoff import MULTI_SYMBOL_HANDOFF_KEY, VALUATION_HANDOFF_KEY
 from .research_journal import read_research_journal, read_strategy_archive, save_research_journal
 from .research_plan_view import PERSONAL_KEY as PLAN_PERSONAL_KEY, STEPS as PLAN_STEPS, render_research_plan
@@ -251,9 +252,16 @@ def render_research_workflow(account, read_ledger, *, demo_only=False):
         not demo_only and feature_enabled("GVI_RESEARCH_JOURNAL")
         and AccountScope.from_session(account).cloud_id is not None
     )
-    if journal_enabled:
-        area = st.radio("研究工作流區段", ("執行研究", "研究日誌"),
-                        horizontal=True, key="workbench_research_area")
+    drafts_enabled = (
+        not demo_only and feature_enabled(DRAFT_FEATURE)
+        and AccountScope.from_session(account).cloud_id is not None
+    )
+    if journal_enabled or drafts_enabled:
+        areas = ("執行研究",) + (("研究日誌",) if journal_enabled else ()) + (("私人草稿",) if drafts_enabled else ())
+        area = st.radio("研究工作流區段", areas, horizontal=True, key="workbench_research_area")
+        if area == "私人草稿":
+            render_research_drafts(account)
+            return
         if area == "研究日誌":
             render_research_journal(account)
             return
