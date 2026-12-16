@@ -56,15 +56,27 @@ class QAActualRoutes(TestCase):
         self.stack.enter_context(patch.object(panel, "_render_market_overview"))
         app = nav(AppTest.from_string(SCRIPT).run(), RADAR_DISPLAY_NAME)
         self.assertFalse(app.exception)
+        self.assertFalse(any(str(w.key).startswith("trader_watch_ticker_") for w in app.text_input))
+        app.button(key="trader_watchlist_edit").click().run()
+        self.assertEqual(sum(str(w.key).startswith("trader_watch_ticker_") for w in app.text_input), 4)
+        app.button(key="trader_watchlist_add").click().run()
+        app.text_input(key="trader_watchlist_new_code").set_value("ABCD")
+        next(w for w in app.button if w.label == "加入草稿").click().run()
         for code in ("ABCD", "9999.TW"):
-            app.text_input(key="trader_watch_ticker_5").set_value(code).run()
+            if code != "ABCD":
+                app.text_input(key="trader_watch_ticker_5").set_value(code).run()
             self.assertFalse(app.exception)
             self.assertTrue(any(code in item.value for item in app.warning))
             self.assertTrue(app.button(key="trader_watchlist_save").disabled)
             self.assertTrue(any("草稿可掃描 5 檔" in item.value and "雲端已儲存 4 檔" in item.value
                                 for item in app.caption))
+        app.button(key="trader_watchlist_done").click().run()
+        self.assertFalse(any(str(w.key).startswith("trader_watch_ticker_") for w in app.text_input))
+        self.assertTrue(any("9999.TW" in w.value for w in app.markdown))
+        app.button(key="trader_watchlist_edit").click().run()
         for slot in (5, 4, 3, 2, 1):
-            app.text_input(key=f"trader_watch_ticker_{slot}").set_value("").run()
+            app.button(key=f"trader_watchlist_remove_{slot}").click().run()
+            self.assertFalse(app.exception)
             remaining = slot - 1
             self.assertTrue(any(f"草稿可掃描 {remaining} 檔" in item.value and "雲端已儲存 4 檔" in item.value
                                 for item in app.caption))
@@ -78,6 +90,30 @@ class QAActualRoutes(TestCase):
         app.button(key="trader_watchlist_save").click().run()
         saves.assert_called_once_with(ACCOUNT, ("",) * 12, 3)
         self.assertTrue(any("雲端已儲存 0 檔" in item.value for item in app.caption))
+
+    def test_compact_watchlist_at_capacity_and_external_refresh(self):
+        self.stack.enter_context(patch.object(panel, "_render_market_overview"))
+        app = nav(AppTest.from_string(SCRIPT).run(), RADAR_DISPLAY_NAME)
+        full = [f"T{i}" for i in range(12)]
+        app.session_state["trader_watchlist_values"] = full
+        app.session_state["trader_watchlist_sync_needed"] = True
+        app.run()
+        self.assertFalse(any(str(w.key).startswith("trader_watch_ticker_") for w in app.text_input))
+        app.button(key="trader_watchlist_edit").click().run()
+        self.assertEqual(sum(str(w.key).startswith("trader_watch_ticker_") for w in app.text_input), 12)
+        self.assertFalse(any(w.key == "trader_watchlist_add" for w in app.button))
+        app.button(key="trader_watchlist_remove_2").click().run()
+        app.button(key="trader_watchlist_add").click().run()
+        app.text_input(key="trader_watchlist_new_code").set_value("T0")
+        next(w for w in app.button if w.label == "加入草稿").click().run()
+        self.assertTrue(any("重複代碼" in x.value for x in app.caption))
+        self.assertIn("自訂觀察 · 11 檔", [x.value.removeprefix("#### ") for x in app.markdown])
+        app.session_state["trader_watchlist_values"] = ["1815.TWO"] + [""] * 11
+        app.session_state["trader_watchlist_sync_needed"] = True
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.text_input(key="trader_watch_ticker_1").value, "1815.TWO")
+        self.assertFalse(any(w.key == "trader_watch_ticker_2" for w in app.text_input))
 
     def test_radar_core_and_custom_emit_progress_before_source_wait(self):
         self.stack.enter_context(patch.object(panel, "_render_market_overview"))
@@ -101,14 +137,14 @@ class QAActualRoutes(TestCase):
         self.stack.enter_context(patch.object(DeltaGenerator, "progress", progress))
         read = self.stack.enter_context(patch.object(radar_view, "signature_save_to_db", side_effect=provider))
         app = nav(AppTest.from_string(SCRIPT).run(), RADAR_DISPLAY_NAME)
-        for name, expected in (("掃描台股核心名單", 2), ("掃描自訂觀察名單", 1)):
+        for key, expected in ((None, 2), ("radar_scan_custom", 1), ("trader_watchlist_scan", 1)):
             if expected == 1:
-                for slot in range(1, 13):
-                    app.text_input(key=f"trader_watch_ticker_{slot}").set_value("2603.TW" if slot == 1 else "")
+                app.session_state["trader_watchlist_values"] = ["2603.TW"] + [""] * 11
                 app.run()
             updates.clear()
             read.reset_mock()
-            next(w for w in app.button if name in w.label).click().run()
+            click = app.button(key=key) if key else next(w for w in app.button if "掃描台股核心名單" in w.label)
+            click.click().run()
             self.assertFalse(app.exception)
             self.assertEqual(read.call_count, expected)
             self.assertEqual(len(updates), expected + 2)
