@@ -31,3 +31,4 @@ jobs:
         run: |
           npm ci --prefix tests/sql/deps --ignore-scripts --no-audit --no-fund
           NODE_PATH="$(pwd)/tests/sql/deps/node_modules" node tests/sql/account_rpc_isolation.cjs
+          NODE_PATH="$(pwd)/tests/sql/deps/node_modules" node tests/sql/guest_module_access.cjs

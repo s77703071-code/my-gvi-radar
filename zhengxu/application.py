@@ -111,8 +111,13 @@ def run():
             f'<style class="zhengxu-theme">{theme_path.read_text(encoding="utf-8")}</style>',
             unsafe_allow_html=True,
         )
-    init_db()
+    account_entry = (st.session_state.get("auth_user") or st.session_state.get("account_login_view")
+                     or st.session_state.get("account_relogin_requested"))
+    if account_entry:
+        init_db()
     auth_user = render_account_gate()
+    if not account_entry:
+        init_db()
     try:
         scope = AccountScope.from_session(auth_user)
     except ValueError:

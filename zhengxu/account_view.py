@@ -22,6 +22,8 @@ from .accounts import (
 )
 from .foundation import AccountScope, Failure, ServiceReadError, feature_enabled
 from .simulation_api import request_simulation_rpc
+from .guest_access import GUEST_MODULES, read_guest_modes
+from .guest_research import render_guest_research
 from .research_workflow_view import render_research_workflow
 from .workbench import (
     _logout_account,
@@ -164,7 +166,20 @@ def render_account_gate():
         if feature_enabled("GVI_ACCOUNT_DELETION_REQUEST"):
             render_account_deletion_request(auth_user)
     else:
-        st.sidebar.caption("登入後可使用投資工作台，投資組合資料依帳號分開保存。")
+        guest_modes = read_guest_modes() if feature_enabled("GVI_GUEST_RESEARCH") else frozenset()
+        guest_enabled = bool(guest_modes)
+        st.sidebar.caption("公開工具免登入；個人清單、持倉及研究紀錄只在登入後使用。")
+        if guest_enabled and st.session_state.get("guest_research_open", False):
+            if st.button("回首頁", key="guest_research_close"):
+                st.session_state.pop("guest_research_open", None)
+                st.rerun()
+            if st.button("登入以儲存個人資料", key="guest_research_login"):
+                st.session_state.pop("guest_research_open", None)
+                st.session_state.pop("guest_research_ran", None)
+                st.session_state["account_login_view"] = True
+                st.rerun()
+            render_guest_research(guest_modes)
+            st.stop()
         if st.session_state.get("account_public_demo", False):
             if st.button("返回正序首頁", key="close_public_demo"):
                 st.session_state.pop("account_public_demo", None)
@@ -181,7 +196,13 @@ def render_account_gate():
             """, unsafe_allow_html=True)
             splash_cols = st.columns([1, 1.3, 1])
             with splash_cols[1]:
-                if st.button("🔐 登入或建立帳號", type="primary", use_container_width=True, key="open_account_login"):
+                if guest_enabled:
+                    st.caption("免登入：" + "、".join(label for code,label in GUEST_MODULES.items() if code in guest_modes) + "。")
+                    if st.button("開始使用公開工具", type="primary", width="stretch", key="guest_research_open_button"):
+                        st.session_state["guest_research_open"] = True
+                        st.rerun()
+                    st.caption("登入後：個人工作台、自選股、持倉、備註及保存研究。")
+                if st.button("🔐 登入或建立帳號", type="secondary" if guest_enabled else "primary", use_container_width=True, key="open_account_login"):
                     st.session_state["account_login_view"] = True
                     st.rerun()
                 if st.button("看免登入示範", width="stretch", key="open_public_demo"):
