@@ -2,11 +2,14 @@ from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import json
+
 import pandas as pd
 from streamlit.testing.v1 import AppTest
 
 from zhengxu import application, panel, radar_view
 from zhengxu.module_registry import RADAR_DISPLAY_NAME
+from zhengxu.taiwan_financials import SOURCES
 from zhengxu.taiwan_radar_book import FEEDS, TaiwanRadarBooks
 
 
@@ -20,6 +23,16 @@ def csv_http(*rows):
     return response
 
 
+def json_http(*rows):
+    response = csv_http()
+    response.iter_content.return_value = [json.dumps(list(rows)).encode()]
+    return response
+
+
+def balance_row(code, value, date="1151215"):
+    return {"公司代號": code, "出表日期": date, "年度": "115", "季別": "3", "每股參考淨值": value}
+
+
 def read_clock():
     return datetime(2026, 12, 16, tzinfo=timezone.utc)
 
@@ -28,7 +41,7 @@ def test_official_book_does_not_reuse_wrong_market_or_future_report():
     fetch = Mock(side_effect=lambda url, **_: csv_http(
         "1151215,115,3,3293,53.20", "1151215,115,3,1815,-5", "1151215,115,3,6269,7",
         "1151215,115,3,6269,9"
-    ) if url == FEEDS["TWO"][1] else csv_http("1151215,115,3,2603,42.15"))
+    ) if url == FEEDS["TWO"][1] else json_http(balance_row("2603", "42.15")))
     batch = TaiwanRadarBooks(fetch, read_clock)
     assert batch.read("3293.TWO", date(2026, 12, 14))[0] is None
     assert "晚於價格日期" in batch.read("3293.TWO", date(2026, 12, 14))[1]
@@ -42,9 +55,9 @@ def test_official_book_does_not_reuse_wrong_market_or_future_report():
 
 def test_radar_entry_records_batched_book_provenance_and_drops_proxies(monkeypatch):
     symbols = ("2603.TW", "2207.TW", "3293.TWO", "1815.TWO")
-    fetch = Mock(side_effect=lambda url, **_: csv_http(
-        "1151215,115,3,2603,65.25", "1151215,115,3,2207,33.7"
-    ) if url == FEEDS["TW"][1] else csv_http("1151215,115,3,3293,55", "1151215,115,3,1815,23"))
+    fetch = Mock(side_effect=lambda url, **_: json_http(
+        balance_row("2603", "65.25"), balance_row("2207", "33.7")
+    ) if url == SOURCES["twse_balance"].url else csv_http("1151215,115,3,3293,55", "1151215,115,3,1815,23"))
     monkeypatch.setattr(application, "init_db", lambda: None)
     monkeypatch.setattr(application, "render_account_gate", lambda: {"id": 17})
     monkeypatch.setattr(application, "read_access", lambda *_: {})
@@ -89,5 +102,15 @@ def test_failed_provider_is_reported_once_per_symbol_but_fetched_once_per_market
         assert books.read(symbol, date(2026, 12, 15), audit) == (
             None, "TWSE 一般業資產負債表：逾時"
         )
-    assert fetch.call_count == 1
+    assert fetch.call_count == 2
     assert audit.call_count == 2
+
+
+def test_twse_schema_failure_uses_csv_once_without_backfilling_earlier_price():
+    fetch = Mock(side_effect=lambda url, **_: json_http({"other_schema": 123})
+                 if url == SOURCES["twse_balance"].url else csv_http("1151216,115,3,2603,42.15"))
+    batch = TaiwanRadarBooks(fetch, read_clock)
+    assert "晚於價格日期" in batch.read("2603.TW", date(2026, 12, 15))[1]
+    value, source = batch.read("2603.TW", date(2026, 12, 16))
+    assert value == 42.15 and "OpenAPI" not in source
+    assert [call.args[0] for call in fetch.call_args_list] == [SOURCES["twse_balance"].url, FEEDS["TW"][1]]

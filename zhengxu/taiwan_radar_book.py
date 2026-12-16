@@ -1,6 +1,7 @@
 """Directly reported TWSE/TPEx general-industry book value, one fetch per market/scan."""
 
 import csv
+import json
 from datetime import datetime
 from io import StringIO
 from time import monotonic
@@ -8,7 +9,7 @@ from time import monotonic
 import requests
 
 from .market_source_diagnostics import source_failure_kind
-from .taiwan_financials import StatementSource, SYMBOL, read_taiwan_statement
+from .taiwan_financials import SOURCES, StatementSource, SYMBOL, read_taiwan_statement
 from .official_close import TAIPEI
 
 
@@ -19,7 +20,7 @@ FEEDS = {
 HEADERS = ("公司代號", "出表日期", "年度", "季別", "每股參考淨值")
 
 
-def _listed_rows(url, fetch):
+def _payload(url, fetch):
     budget = monotonic() + 5
     with fetch(url, timeout=(2, 2), allow_redirects=False, stream=True) as response:
         response.raise_for_status()
@@ -32,15 +33,25 @@ def _listed_rows(url, fetch):
                 raise TimeoutError()
             if len(payload) > 4_000_000:
                 raise ValueError("Unexpected report size")
-    reader = csv.DictReader(StringIO(payload.decode("utf-8-sig"), newline=""), strict=True)
-    if (not reader.fieldnames or len(set(reader.fieldnames)) != len(reader.fieldnames)
-            or not all(field in reader.fieldnames for field in HEADERS)):
+    return payload.decode("utf-8-sig")
+
+
+def _listed_rows(url, fetch, *, via_json=False):
+    payload = _payload(url, fetch)
+    if via_json:
+        reader = json.loads(payload)
+        if not isinstance(reader, list):
+            raise ValueError("Unexpected report shape")
+    else:
+        reader = csv.DictReader(StringIO(payload, newline=""), strict=True)
+    if not via_json and (not reader.fieldnames or len(set(reader.fieldnames)) != len(reader.fieldnames)
+                         or not all(field in reader.fieldnames for field in HEADERS)):
         raise ValueError("Unexpected report headers")
     rows = {}
     for row in reader:
-        if None in row or any(row.get(key) is None for key in HEADERS):
+        if not isinstance(row, dict) or None in row or any(key not in row for key in HEADERS):
             raise ValueError("Unexpected report row")
-        rows.setdefault(row[HEADERS[0]].strip(), []).append(row)
+        rows.setdefault(str(row[HEADERS[0]]).strip(), []).append(row)
     if not rows:
         raise ValueError("Empty report")
     return rows
@@ -60,14 +71,23 @@ class TaiwanRadarBooks:
         if bar_day is None:
             return None, f"{source_name}：價格日期不明，無法核對與財報時序"
         if market not in self.markets:
-            try:
-                payload = _listed_rows(url, self.fetch)
-                self.markets[market] = payload, self.clock(), None
-            except (ValueError, csv.Error):
-                self.markets[market] = None, None, "回應格式不符"
-            except (requests.RequestException, TimeoutError) as error:
-                self.markets[market] = None, None, source_failure_kind(error)
-        rows, observed, failure = self.markets[market]
+            # Prefer the official JSON route whose general-industry schema has
+            # been verified on TWSE. TPEx retains the documented CSV route;
+            # the TPEx JSON contract could not be verified from this host.
+            routes = [(source_name, url, False)]
+            if market == "TW":
+                routes.insert(0, (f"{source_name} OpenAPI", SOURCES["twse_balance"].url, True))
+            for name, route, via_json in routes:
+                try:
+                    payload = _listed_rows(route, self.fetch, via_json=via_json)
+                    self.markets[market] = payload, self.clock(), None, name, route
+                    break
+                except (ValueError, csv.Error):
+                    failure = "回應格式不符"
+                except (requests.RequestException, TimeoutError) as error:
+                    failure = source_failure_kind(error)
+                self.markets[market] = None, None, failure, name, route
+        rows, observed, failure, source_name, url = self.markets[market]
         if failure:
             if report_issue is not None:
                 report_issue(source_name, failure)

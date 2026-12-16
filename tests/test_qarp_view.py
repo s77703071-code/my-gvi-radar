@@ -21,6 +21,7 @@ with ExitStack() as stack:
                  "render_radar_watches", "signature_save_to_db"):
         stack.enter_context(patch.object(view, name, lambda *a, **k: None))
     stack.enter_context(patch.object(view, "AUTO_TW_UNIVERSE", tuple(features)))
+    stack.enter_context(patch.object(view, "TaiwanRadarBooks", lambda:SimpleNamespace(read=lambda *a:(None, "fixture: 無財報"))))
     stack.enter_context(patch.object(view, "calculate_chip_and_backtest", lambda *a: (history, "資料不足", None)))
     stack.enter_context(patch.object(view, "sqlite3", SimpleNamespace(connect=lambda *_:SimpleNamespace(close=lambda:None))))
     stack.enter_context(patch.object(view.pd, "read_sql_query", lambda *a:pd.DataFrame()))
