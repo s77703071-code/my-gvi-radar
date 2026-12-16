@@ -58,7 +58,7 @@ def _market_view(symbol, prices):
     plot=go.Figure(daily_candlestick(prices.tail(90), symbol))
     plot.update_layout(xaxis_rangeslider_visible=False, margin=dict(l=12,r=12,t=8,b=22), height=380)
     plot.update_xaxes(tickformat="%Y-%m-%d", hoverformat="%Y-%m-%d")
-    st.plotly_chart(plot, width="stretch")
+    st.plotly_chart(plot, width="stretch", config={"displayModeBar": False})
 
 
 def _screen_view(window, data):

@@ -42,6 +42,7 @@
     <button id="apply" type="button" disabled>套用樣式</button>
     <button id="remove" type="button" disabled>刪除標記</button>
     <button id="reset" type="button">還原圖表視野</button>
+    <button id="save-chart-image" type="button">下載圖表</button>
     <div id="status" role="status">正在載入圖表</div>
   </div>
 </div>
@@ -131,7 +132,7 @@
   try {
     await Plotly.newPlot(graph, figure.data, figure.layout, {
       displaylogo: false, responsive: true, scrollZoom: true,
-      modeBarButtons: [["toImage"]], edits: {annotationPosition: true}
+      displayModeBar: false, edits: {annotationPosition: true}
     });
   } catch (_) {
     status.textContent = "圖表無法載入，請切換至原有圖表。";
@@ -204,6 +205,10 @@
     Object.keys(graph.layout).filter(key => /^yaxis\d*$/.test(key) && !reset[key + ".range"])
       .forEach(key => { reset[key + ".autorange"] = true; });
     return Plotly.relayout(graph, reset);
+  });
+  document.querySelector("#save-chart-image").addEventListener("click", async () => {
+    try { await Plotly.downloadImage(graph, {format: "png", filename: "正序-K線圖"}); }
+    catch (_) { message = "圖表暫時無法下載。"; tell(); }
   });
   showSelection();
 })();

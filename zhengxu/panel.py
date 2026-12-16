@@ -13,6 +13,7 @@ from .backtest_view import (
 from .chart_tools import (
     _render_metric_glossary,
 )
+from .chart_language import chart_label
 from .chart_view import (
     render_chart,
 )
@@ -217,19 +218,20 @@ def render_analysis(auth_user, selected_stock, selected_module, explanation_styl
                 "OBV（能量潮）", "CCI（順勢指標）", "ADX（趨勢強度）",
             ],
             default=[],
-            key=f"chart_technical_indicators_{auth_user['id']}",
-            help="可複選；KD、MACD、RSI、BIAS、ATR、OBV、CCI、ADX 會各自顯示在 K 線下方，不會改變選股條件。",
+            key=f"chart_technical_indicators_{auth_user['id']}", format_func=chart_label,
+            help="可複選；各指標會顯示在 K 線下方，不會改變選股條件。",
         )
         selected_chart_overlays = st.multiselect(
             "疊加在 K 線／成交量圖",
             options=["布林通道（20，±2 標準差）", "EMA 12", "EMA 26", "成交量均線（20）"],
             default=[],
-            key=f"chart_technical_overlays_{auth_user['id']}",
-            help="布林通道與 EMA 疊在價格 K 線上；成交量均線疊在成交量柱上。",
+            key=f"chart_technical_overlays_{auth_user['id']}", format_func=chart_label,
+            help="布林通道與指數移動平均線疊在價格 K 線上；成交量均線疊在成交量柱上。",
         )
         st.caption(
-            "KD 看短線區間；MACD 看趨勢動能；RSI／CCI 看漲跌力道；BIAS 看價格偏離均線的幅度；"
-            "ATR 看波動大小；OBV 看量價累積；ADX 看趨勢強弱。週期依目前 K 線級別計算，指標不是單獨買賣訊號。"
+            "隨機指標看短線區間；指數平滑異同平均線看趨勢動能；相對強弱指標與順勢指標看漲跌力道；"
+            "乖離率看價格偏離均線的幅度；平均真實波幅看波動大小；能量潮看累積量。"
+            "週期依目前 K 線級別計算，指標不是單獨買賣訊號。"
         )
 
     with chart_controls, st.expander("🛠️ 均線指標快速視窗設定", expanded=False):
@@ -241,9 +243,9 @@ def render_analysis(auth_user, selected_stock, selected_module, explanation_styl
 
         for i in range(1, 6):
             col_show, col_p, col_c = st.columns([0.8, 1.4, 0.8])
-            with col_show: is_active = st.checkbox(f"MA{i}", value=default_actives[i-1], key=f"ma_active_{i}")
+            with col_show: is_active = st.checkbox(f"均線 {i}", value=default_actives[i-1], key=f"ma_active_{i}")
             with col_p: ma_p = st.number_input(f"天數{i}", min_value=1, max_value=500, value=int(default_days[i-1]), label_visibility="collapsed", key=f"personal_ma_p_{i}")
-            with col_c: ma_c = str(st.color_picker(f"C{i}", value=default_colors[i-1], label_visibility="collapsed", key=f"personal_ma_c_{i}"))
+            with col_c: ma_c = str(st.color_picker(f"顏色 {i}", value=default_colors[i-1], label_visibility="collapsed", key=f"personal_ma_c_{i}"))
             if is_active: personal_ma_configs.append({"period": int(ma_p), "color": ma_c})
 
     chart_area = main_view.container() if chart_page else None
