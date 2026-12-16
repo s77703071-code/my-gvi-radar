@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 import streamlit as st
 
 from .admin_mfa_view import render_admin_mfa
+from .guest_chart_access import render_guest_policy
 from .foundation import AccountScope, ServiceReadError, feature_enabled
 from .module_registry import COMMUNITY, COMPETITION, EDUCATION, HISTORICAL_REPLAY, MEMBER_STORE, PAPER_TRADING, TRADE_JOURNAL
 from .simulation_api import request_simulation_rpc
@@ -105,6 +106,8 @@ def render_platform_access(account, data):
                             "p_member": member_id, "p_delegate": delegate_id, "p_enabled": allow, "p_reason": reason}
         _send(account, state)
     if is_super:
+        if feature_enabled("GVI_GUEST_CHART_ONLY"):
+            render_guest_policy(account,data)
         with st.expander("最近的權限稽核"):
             if st.checkbox("載入最近 50 筆權限紀錄"):
                 try:

@@ -78,8 +78,13 @@ def run():
             else:
                 st.caption("應用程式原始碼指紋（SHA-256）")
                 st.code(fingerprint, language=None)
-    init_db()
+    needs_db_first = (not feature_enabled("GVI_GUEST_CHART_ONLY") or st.session_state.get("auth_user")
+                      or st.session_state.get("account_login_view") or st.session_state.get("account_relogin_requested"))
+    if needs_db_first:
+        init_db()
     auth_user = render_account_gate()
+    if not needs_db_first:
+        init_db()
     try:
         scope = AccountScope.from_session(auth_user)
     except ValueError:
