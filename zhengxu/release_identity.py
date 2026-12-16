@@ -4,6 +4,7 @@ from hashlib import sha256
 
 
 ROOT_FILES = (
+    "assets/twse_company_search.tsv", "assets/tpex_company_search.tsv", "assets/twse_etf_search.tsv",
     ".streamlit/config.toml", "app.py", "preview.py", "requirements.txt", "packages.txt", "release_sql.py",
     "local_ai_runner.py", "assets/workbench-dawn.webp", "assets/zhengxu.css", "zhengxu/chart_workspace.html",
     "ops/linux/README.md", "ops/rollout.md", "ops/verify_restore_generation.sql", "ops/prepare_restore_toc.py",

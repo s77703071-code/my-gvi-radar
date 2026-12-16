@@ -24,6 +24,7 @@ from .backtest import (
 )
 from .dividend import _finite_number
 from .official_close import TAIPEI
+from .stock_symbol_search import company_display_name
 from .taiwan_radar_book import TaiwanRadarBooks
 from .taiwan_valuation_history import SYMBOL_RE, read_historical_valuations
 from .qarp import read_qarp_inputs
@@ -291,7 +292,8 @@ def render_stock_diagnosis(
                 except Exception:
                     info_obj_main = {}
                 c_name = (
-                    STOCK_NAME_MAP.get(selected_stock)
+                    company_display_name(selected_stock)
+                    or STOCK_NAME_MAP.get(selected_stock)
                     or info_obj_main.get('longName')
                     or info_obj_main.get('shortName')
                     or selected_stock
