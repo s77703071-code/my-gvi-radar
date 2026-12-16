@@ -280,6 +280,6 @@ def render_analysis(auth_user, selected_stock, selected_module, explanation_styl
 
 
         if selected_module == RADAR:
-            render_radar(_render_stock_actions, cfg, explanation_style, selected_tf)
+            render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, account=auth_user)
         if selected_module == '🏦 台股三大法人獨立選股策略':
             render_institutional()

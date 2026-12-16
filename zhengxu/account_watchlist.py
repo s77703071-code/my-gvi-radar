@@ -124,10 +124,15 @@ def render_watchlist_save(account, codes):
         return
     draft_count = len(unique_watchlist_codes(codes))
     saved_count = len(unique_watchlist_codes(state["saved"]))
-    if state["revision"] == 0:
-        st.caption(f"草稿可掃描 {draft_count} 檔（去重）｜尚未儲存雲端清單，初次登入預設 {saved_count} 檔。")
-    else:
-        st.caption(f"草稿可掃描 {draft_count} 檔（去重）｜雲端已儲存 {saved_count} 檔（去重）。")
+    count_message = st.empty()
+
+    def show_counts():
+        if state["revision"] == 0:
+            count_message.caption(f"草稿可掃描 {draft_count} 檔（去重）｜尚未儲存雲端清單，初次登入預設 {saved_count} 檔。")
+        else:
+            count_message.caption(f"草稿可掃描 {draft_count} 檔（去重）｜雲端已儲存 {saved_count} 檔（去重）。")
+
+    show_counts()
     unknown, clears = _watchlist_confirmation(state, codes)
     confirmed = True
     if unknown or clears:
@@ -159,4 +164,6 @@ def render_watchlist_save(account, codes):
             st.rerun()
         else:
             state["revision"], state["saved"] = saved
+            saved_count = len(unique_watchlist_codes(state["saved"]))
+            show_counts()
             st.success("自選股已儲存到帳號。")
