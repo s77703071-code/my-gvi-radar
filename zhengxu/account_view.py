@@ -152,12 +152,15 @@ def render_account_gate():
                 st.warning("登入已失效或帳號目前無法使用。請重新登入。")
             else:
                 st.sidebar.button("登出", key="account_logout", on_click=_logout_account)
-                st.warning("目前無法核對登入狀態。請稍後重新整理。")
+                st.warning("目前無法核對登入狀態，已暫停顯示帳號資料。可在站內重試，不需重新整理瀏覽器。")
+                # A widget rerun rechecks the server guard on the same connection.
+                st.button("重新核對登入狀態", key="account_session_guard_retry")
                 st.stop()
 
     if auth_user:
         st.sidebar.success(f"已登入：{auth_user.get('display_name') or auth_user['username']}")
         st.sidebar.button("登出", key="account_logout", on_click=_logout_account)
+        st.sidebar.caption("目前重新整理網頁會要求再登入。已確認儲存到雲端的資料不受影響；未儲存草稿可能不保留。")
         if feature_enabled("GVI_ACCOUNT_PROFILE"):
             _render_account_profile(auth_user)
         _render_account_exports(auth_user)
