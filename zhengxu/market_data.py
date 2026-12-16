@@ -1602,10 +1602,10 @@ def read_market_snapshot(t, *, stock=None, info=None, report_parse_error=None, r
     }
 
 
-def signature_save_to_db(t, *, report_source_issue=None):
+def signature_save_to_db(t, *, report_source_issue=None, stock=None, info=None):
     try:
         row = read_market_snapshot(
-            t, report_source_issue=report_source_issue,
+            t, stock=stock, info=info, report_source_issue=report_source_issue,
             report_parse_error=lambda error: (
                 report_source_issue("美股財報備援", "解析失敗")
                 if report_source_issue is not None
