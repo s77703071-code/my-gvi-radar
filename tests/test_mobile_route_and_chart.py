@@ -104,7 +104,7 @@ class MobileRouteAndChartTests(unittest.TestCase):
                 self.assertEqual(app.text[0].value, "available")
 
             submit("9999")
-            self.assertIn("無法從內建清單唯一確認 9999 的市場", app.warning[0].value)
+            self.assertIn("無法從官方或內建清單唯一確認 9999 的市場", app.warning[0].value)
             self.assertEqual(app.session_state["selected_stock_input"], "0700.HK")
             submit("9999.TWO")
             self.assertEqual(fetch.call_args.args[0], "9999.TWO")
@@ -118,7 +118,7 @@ class MobileRouteAndChartTests(unittest.TestCase):
         with patch.dict(workbench.STOCK_NAME_MAP, {"9999.TW": "樣本一", "9999.TWO": "樣本二"}):
             symbol, error = workbench._stock_search_lookup("9999")
             self.assertIsNone(symbol)
-            self.assertIn("無法從內建清單唯一確認", error)
+            self.assertIn("無法從官方或內建清單唯一確認", error)
             self.assertEqual(workbench._stock_search_lookup("9999.TWO"), ("9999.TWO", None))
 
     def test_equity_range_and_chart_identity_follow_only_current_run(self):

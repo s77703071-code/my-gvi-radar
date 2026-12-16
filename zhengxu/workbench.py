@@ -9,13 +9,12 @@ import os
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-import re
 import requests
 import sqlite3
 import streamlit as st
-from unicodedata import normalize
 
 from .account_watchlist import watchlist_description
+from .stock_symbol_search import resolve_stock_symbol
 from .asset_state import build_asset_state
 from .chart_view import daily_candlestick, render_chart_workspace
 from .foundation import ACTIVITY_KEY, AccountScope, ServiceReadError, failure_message, module_events, feature_enabled
@@ -113,33 +112,10 @@ def _open_workbench_module(module):
 
 
 DEFAULT_RESEARCH_SYMBOL = "3293.TWO"
-STOCK_SEARCH_PATTERN = re.compile(r"\^?[A-Z0-9][A-Z0-9.=^\-]{0,23}")
 
 
 def _stock_search_lookup(ticker):
-    """Resolve exact local catalog names and codes, never infer a market from missing quotes."""
-    symbol = normalize("NFKC", str(ticker or "")).strip().upper()
-    if not STOCK_SEARCH_PATTERN.fullmatch(symbol):
-        matches = [code for code, name in STOCK_NAME_MAP.items() if normalize("NFKC", name).upper() == symbol]
-        if len(matches) == 1:
-            return matches[0], None
-        if matches:
-            return None, f"公司名稱符合多個標的：{'、'.join(matches)}。請輸入代碼；目前標的未更改。"
-        return None, "找不到相符的內建公司名稱或有效代碼。請輸入完整代碼，例如 2330.TW 或 NVDA；目前標的未更改。"
-    explicit = re.fullmatch(r"([0-9]{4})[.](TW|TWO)", symbol)
-    if explicit and symbol not in STOCK_NAME_MAP:
-        alternative = f"{explicit.group(1)}." + ("TWO" if explicit.group(2) == "TW" else "TW")
-        if alternative in STOCK_NAME_MAP:
-            return None, f"{STOCK_NAME_MAP[alternative]}的內建代碼為 {alternative}，請改用該代碼；目前標的未更改。"
-    if re.fullmatch(r"[0-9]{4}", symbol):
-        taiwan_symbols = [symbol + suffix for suffix in (".TW", ".TWO") if symbol + suffix in STOCK_NAME_MAP]
-        if len(taiwan_symbols) != 1:
-            return None, (
-                f"無法從內建清單唯一確認 {symbol} 的市場。"
-                f"請加上 .TW（上市）或 .TWO（上櫃）；目前標的未更改。"
-            )
-        symbol = taiwan_symbols[0]
-    return symbol, None
+    return resolve_stock_symbol(ticker, STOCK_NAME_MAP)
 
 
 def _jump_to_stock_diagnosis(ticker, *, error_key="stock_search_error"):
@@ -165,7 +141,7 @@ def _render_sidebar_stock_search():
         st.session_state["stock_search_query"] = active
     st.sidebar.markdown("---")
     st.sidebar.markdown("### 🔍 全球個股即時診斷")
-    st.sidebar.caption("內建清單可輸入完整公司名稱或台股四位代碼；其他台股請加 `.TW`（上市）或 `.TWO`（上櫃）。按 Enter 或按鈕開啟 K 線。")
+    st.sidebar.caption("可打公司簡稱、全名或股票代碼，例如長榮、1815 或 0050；不用加市場尾碼。按 Enter 或按鈕開啟 K 線。")
     with st.sidebar.form("stock_search", border=False, enter_to_submit=True):
         st.text_input("輸入股票代碼或公司名稱：", key="stock_search_query")
         st.form_submit_button("開啟個股 K 線", on_click=_submit_sidebar_stock_search, width="stretch")
@@ -204,7 +180,7 @@ def _render_workbench_header(histories=None):
         search, quotes = st.columns([1, 3], vertical_alignment="center")
         with search:
             with st.form("workbench_search", border=False):
-                st.text_input("搜尋股票代碼或名稱", placeholder="代碼／名稱",
+                st.text_input("搜尋股票代碼或名稱", placeholder="例：長榮、1815",
                               key="workbench_search_input", label_visibility="collapsed")
                 st.form_submit_button("搜尋", on_click=_submit_workbench_search, width="stretch")
             if error := st.session_state.get("workbench_search_error"):
