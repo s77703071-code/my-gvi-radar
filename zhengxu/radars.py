@@ -2,6 +2,8 @@
 
 import pandas as pd
 
+from .market_source_diagnostics import KNOWN_SOURCE_FAILURES
+
 
 RADAR_THRESHOLDS = {"gvi":0.20,"momentum":80.0,"fcf":2.5,"peg":1.5}
 
@@ -193,5 +195,6 @@ def radar_scan_audit(rows, universe, ranked, chosen, *, skipped=None, issues=Non
             "status": status, "reason": reason, "warnings": warnings, "details": details,
             "total_score": rating.get("策略評分_num"),
             "timed_out": any(kind == "逾時" for _, kind in issues.get(code, ())),
+            "known_source_failure": any(kind in KNOWN_SOURCE_FAILURES for _, kind in issues.get(code, ())),
         }
     return {"records": records, "counts": counts, "total": len(records)}

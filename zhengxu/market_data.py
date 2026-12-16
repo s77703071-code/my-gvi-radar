@@ -27,6 +27,7 @@ from .storage import (
     CACHE_TTL,
     DB_FILE,
 )
+from .institutional_market_cache import InstitutionalMarketCache
 from .institutional_source_status import InstitutionalFailure, InstitutionalIssue, InstitutionalSource, source_read_issue
 from .taiwan_index import TAIEX_SOURCE, read_taiex_history
 from .result_layout import display_iso_date
@@ -302,8 +303,20 @@ def load_chip_flow_observations(symbol, limit=20):
         return pd.DataFrame()
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def fetch_institutional_market_data():
+@st.cache_resource(show_spinner=False)
+def _institutional_market_cache():
+    return InstitutionalMarketCache()
+
+
+def fetch_institutional_market_data(*, retry=False):
+    return _institutional_market_cache().fetch(_read_institutional_market_sources, retry=retry)
+
+
+# Keep the explicit reset used by cold-start verification and isolated tests.
+fetch_institutional_market_data.clear = _institutional_market_cache.clear
+
+
+def _read_institutional_market_sources():
     """Fetch official latest daily institutional trades and issued share counts for TWSE/TPEx."""
     headers = {'User-Agent': 'Mozilla/5.0', 'Referer': 'https://www.twse.com.tw/'}
     result = {}
@@ -1602,10 +1615,10 @@ def read_market_snapshot(t, *, stock=None, info=None, report_parse_error=None, r
     }
 
 
-def signature_save_to_db(t, *, report_source_issue=None):
+def signature_save_to_db(t, *, report_source_issue=None, stock=None, info=None):
     try:
         row = read_market_snapshot(
-            t, report_source_issue=report_source_issue,
+            t, stock=stock, info=info, report_source_issue=report_source_issue,
             report_parse_error=lambda error: (
                 report_source_issue("美股財報備援", "解析失敗")
                 if report_source_issue is not None

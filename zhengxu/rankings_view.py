@@ -4,6 +4,7 @@ import pandas as pd
 import streamlit as st
 
 from .foundation import AccountScope
+from .institutional_market_cache import market_result_complete
 from .institutional_source_status import institutional_source_notice
 from .result_layout import (
     COMPACT_RESULTS, FULL_RESULTS, choose_compact_result, choose_table_result,
@@ -42,23 +43,32 @@ def render_rankings(_render_stock_actions, account):
     )
     st.info("🧠 市場心理重點：榜單名次容易讓人把「排前面」誤認成「比較會漲」。單日交易規模不代表持倉變化或未來方向；先看資料日期，再觀察是否連續出現，以及價格有沒有同步反應。")
     st.caption("載入與篩選只讀取資料，不會寫入追蹤紀錄。按「記錄觀察」才會保存本站共用的公開市場快照，不包含個人持倉或帳號資料。")
-    if st.button("📊 載入全市場法人 Top 10", key='load_inst_top10'):
+    retry = state.get("incomplete", False)
+    button_label = "🔄 重試法人 Top 10" if retry else "📊 載入全市場法人 Top 10"
+    if st.button(button_label, key='load_inst_top10'):
         with st.spinner("讀取上市、上櫃法人資料及官方已發行股數…"):
-            market_trades, market_shares, market_errors = fetch_institutional_market_data()
+            market_trades, market_shares, market_errors = (
+                fetch_institutional_market_data(retry=True) if retry else fetch_institutional_market_data()
+            )
+        incomplete = not market_result_complete((market_trades, market_shares, market_errors))
         ranking_data = build_institutional_rankings(market_trades, market_shares)
         if not ranking_data.empty:
             ranking_data['股票名稱'] = ranking_data.apply(
                 lambda row: row.get('股票名稱') if row.get('股票名稱') and row.get('股票名稱') != row.get('股票代碼')
                 else STOCK_NAME_MAP.get(f"{row.get('股票代碼')}.TWO" if row.get('市場') == '上櫃' else f"{row.get('股票代碼')}.TW", row.get('股票代碼')),
                 axis=1)
-        state.update(ranking=ranking_data, errors=tuple(market_errors),
+        state.update(ranking=ranking_data, errors=tuple(market_errors), incomplete=incomplete,
                      generation=state.get("generation", 0) + 1)
         state.pop("recorded", None)
+        if incomplete != retry:
+            st.rerun()  # Reflect the retry or recovered button without a second user action.
     if "ranking" in state:
         ranking_data = state["ranking"]
         market_errors = state["errors"]
         if notice := institutional_source_notice(market_errors):
             st.caption(notice)
+        if state.get("incomplete"):
+            st.caption("可按「重試法人 Top 10」重取資料。若剛重試過，至少等 15 秒再試，避免增加來源負擔。")
         if ranking_data.empty:
             st.info("目前無法取得可排序的法人資料與已發行股數。")
         else:

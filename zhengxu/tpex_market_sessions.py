@@ -114,13 +114,21 @@ def read_tpex_month(month, code=None):
     query = {"date":month.strftime("%Y/%m/%d")}
     if code is not None:
         query["code"] = code
+    label = f"櫃買中心 {month:%Y-%m} 月的{code or '市場'}交易日無法核對"
     try:
         response = requests.get(HOST+route,params=query,timeout=(3,8),allow_redirects=False)
-        if response.status_code!=200:
-            raise ValueError("TPEx did not return a successful response")
-        return parse_tpex_month(response.json(),month,code)
-    except (ValueError, requests.RequestException) as error:
-        raise ValueError(f"櫃買中心 {month:%Y-%m} 月的{code or '市場'}交易日無法核對。") from error
+    except requests.RequestException as error:
+        raise ValueError(f"{label}：連線逾時或中斷。") from error
+    if response.status_code != 200:
+        raise ValueError(f"{label}：HTTP {response.status_code}。")
+    try:
+        report = response.json()
+    except ValueError as error:
+        raise ValueError(f"{label}：來源沒有回傳 JSON 報表。") from error
+    try:
+        return parse_tpex_month(report,month,code)
+    except ValueError as error:
+        raise ValueError(f"{label}：{error}") from error
 
 
 def _completed_months(start,end,observed_at):

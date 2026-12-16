@@ -36,3 +36,17 @@ render_research_notes({"id": 1, "supabase_user_id":"00000000-0000-0000-0000-0000
         second = AppTest.from_string(script).run()
         second.checkbox[0].check().run()
         assert second.text_area[0].value == "觀察現金流"
+        assert "2,000 字" in second.text_area[0].label
+        over_limit = "觀" * 2000 + "尾"
+        second.text_area[0].set_value(over_limit)
+        second.button[1].click().run()
+        assert not second.exception
+        assert second.text_area[0].value == over_limit
+        assert "未變更已保存" in second.error[0].value
+        assert saved[(1,"watch","2603.TW")]["note"] == "觀察現金流"
+
+        exact_limit = "研" * 1999 + "尾"
+        second.text_area[0].set_value(exact_limit)
+        second.button[1].click().run()
+        assert not second.exception
+        assert saved[(1,"watch","2603.TW")]["note"] == exact_limit
