@@ -407,8 +407,10 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
             range=chart_x_range,
             showgrid=True,
             gridcolor="rgba(128,128,128,0.2)",
-            nticks=6,
-            tickangle=-30,
+            nticks=4,
+            showticklabels=axis_index == chart_rows,
+            tickformat="%m-%d<br>%H:%M" if "分鐘" in selected_tf else "%Y-%m-%d",
+            tickangle=-30 if legacy_chart else 0,
             tickfont=dict(size=10),
             automargin=True,
             title=dict(text=time_axis_title if axis_index == chart_rows else ""),
@@ -428,7 +430,7 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
         ),
         editrevision=int(st.session_state.get(f"shape_clear_revision_{auth_user['id']}_{selected_stock}_{selected_tf}", 0)),
         height=chart_height,
-            margin=dict(l=12, r=12, t=chart_top_margin, b=54),
+            margin=dict(l=16, r=20, t=chart_top_margin, b=60),
         dragmode='pan',
         showlegend=False,
         yaxis=dict(showgrid=True, gridcolor="rgba(128,128,128,0.2)", side="right", title="股價",
@@ -449,6 +451,8 @@ def render_chart(auth_user, c_name, change_pct, date_strings, df_chart, personal
         ),
         **chart_x_axes
     )
+    # Plotly needs room for both right-hand tick labels and translated axis titles.
+    fig.update_yaxes(automargin=True, tickfont=dict(size=10), title_standoff=8)
     close_for_note = _finite_number(df_chart["Close"].iloc[-1])
     if close_for_note is not None and date_strings:
         note_y_offsets = [0, 20, -20, 40, -40, 60, -60]

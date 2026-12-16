@@ -52,6 +52,27 @@ class MobileRouteAndChartTests(unittest.TestCase):
         self.assertEqual([header.value for header in app.subheader], ["投資工作台"])
         self.assertFalse(app.exception)
 
+    def test_tpex_company_search_uses_verified_name_and_market(self):
+        app = AppTest.from_string(_UI).run()
+        def submit(query):
+            app.text_input(key="stock_search_query").set_value(query)
+            next(x for x in app.button if x.label == "開啟個股 K 線").click().run()
+            self.assertFalse(app.exception)
+
+        submit(" 長榮 ")
+        self.assertEqual([x.value for x in app.subheader], ["長榮（2603.TW）"])
+        submit("1815.TW")
+        self.assertTrue(any("富喬" in x.value and "1815.TWO" in x.value for x in app.warning))
+        self.assertEqual(app.session_state["selected_stock_input"], "2603.TW")
+        for alias in ("富喬", "１８１５", "1815.two"):
+            submit(alias)
+            self.assertEqual([x.value for x in app.subheader], ["富喬（1815.TWO）"])
+            self.assertFalse(app.warning)
+        with patch.dict(workbench.STOCK_NAME_MAP, {"9999.TW": "富喬"}):
+            resolved, warning = workbench._stock_search_lookup("富喬")
+            self.assertIsNone(resolved)
+            self.assertIn("符合多個標的", warning)
+
     def test_bare_listed_and_otc_symbols_dispatch_through_canonical_quote_cache(self):
         script = _UI.replace(
             'st.subheader(f"{STOCK_NAME_MAP.get(ticker, ticker)}（{ticker}）")',
