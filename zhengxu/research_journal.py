@@ -60,7 +60,8 @@ def _journal_request(account, method, *, params=None, payload=None):
 
 def research_table_request(account, table, method, *, params=None, payload=None, representation=False):
     methods = {"gvi_research_journal": {"GET", "POST"},
-               "gvi_research_drafts": {"GET", "POST", "PATCH", "DELETE"}}
+               "gvi_research_drafts": {"GET", "POST", "PATCH", "DELETE"},
+               "gvi_grid_trade_records": {"GET", "POST"}}
     if method not in methods.get(table, ()):
         raise ValueError("Unknown research table or action")
     try:

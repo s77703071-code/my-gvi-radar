@@ -33,3 +33,4 @@ jobs:
           NODE_PATH="$(pwd)/tests/sql/deps/node_modules" node tests/sql/account_rpc_isolation.cjs
           NODE_PATH="$(pwd)/tests/sql/deps/node_modules" node tests/sql/guest_module_access.cjs
           NODE_PATH="$(pwd)/tests/sql/deps/node_modules" node tests/sql/research_draft_isolation.cjs
+          NODE_PATH="$(pwd)/tests/sql/deps/node_modules" node tests/sql/grid_trade_records_isolation.cjs

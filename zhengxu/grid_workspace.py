@@ -6,6 +6,7 @@ from .administration import _require_dual_grid_access
 from .foundation import feature_enabled
 from .fixed_grid_view import render_fixed_grid
 from .hedge_grid_view import render_hedge_grid
+from .grid_trade_records import LABEL as GRID_RECORDS, grid_record_scope, render_grid_trade_records
 from .module_registry import DUAL_GRID_MODULE, FIXED_GRID_PAGE, GRID_COMPARE, GRID_GENERATOR, GRID_PAGE_KEY, GRID_PAGES
 from .panel import render_analysis
 from .satellite_grid_view import SATELLITE_FLAG, SATELLITE_GRID, render_satellite_grid
@@ -26,6 +27,8 @@ def render_grid_workspace(account, selected_stock, explanation_style):
         choices = (*choices,HEDGE_GRID)
     if feature_enabled(SATELLITE_FLAG):
         choices = (*choices, SATELLITE_GRID)
+    if grid_record_scope(account):
+        choices = (*choices, GRID_RECORDS)
     if st.session_state.get(GRID_PAGE_KEY) not in choices:
         st.session_state.pop(GRID_PAGE_KEY,None)
     page = st.radio("網格工具",choices,horizontal=True,key=GRID_PAGE_KEY,
@@ -40,6 +43,9 @@ def render_grid_workspace(account, selected_stock, explanation_style):
         return
     if page == SATELLITE_GRID:
         render_satellite_grid(account, selected_stock)
+        return
+    if page == GRID_RECORDS:
+        render_grid_trade_records(account, selected_stock)
         return
     if page == FIXED_GRID_PAGE:
         render_fixed_grid(selected_stock)
