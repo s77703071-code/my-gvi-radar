@@ -1,4 +1,6 @@
 """Flagged, local-session preview of core/satellite grid risk, never a trade route."""
+import re
+
 import pandas as pd
 import streamlit as st
 
@@ -30,12 +32,26 @@ def _positions(frame):
     return tuple(rows)
 
 
-def render_satellite_grid(account):
+def render_satellite_grid(account, selected_stock):
     key = f"satellite_grid:{account['id']}:"
     st.subheader("衛星網格｜核心–衛星研究")
     st.caption("僅供研究情境試算，不讀寫投資帳本、不下單、不發外部通知。所有金額同為新台幣；回撤上限不是保證。")
     demo = st.checkbox("使用富喬 1815.TWO 合成驗收情境（不是現行行情）", key=key+"demo")
     if not demo:
+        symbol = str(selected_stock).strip().upper()
+        if re.fullmatch(r"[0-9A-Z][0-9A-Z.=\-]{0,23}", symbol):
+            st.caption(f"目前研究標的：{symbol}｜可用側邊欄搜尋切換股票。")
+            intent_key = key + "tier_marks"
+            marks = st.session_state.get(intent_key, {})
+            intent = st.selectbox(
+                "研究分類（僅本次登入）", tuple(TIERS), index=tuple(TIERS).index(marks.get(symbol, "觀察")),
+                key=key + "intent:" + symbol,
+                help="這是你的研究標記，不代表符合衛星條件或已持有。登出後清除標記。",
+            )
+            if marks.get(symbol) != intent and (symbol in marks or len(marks) < 30):
+                st.session_state[intent_key] = {**marks, symbol: intent}
+            elif symbol not in marks:
+                st.caption("本次最多保留 30 檔研究分類。")
         st.info("資料不足，僅觀察。尚未接入可共同核對的實際日線、ROE、自由現金流及法人資料，不顯示網格區間、投入金額或股數。")
         return
     st.warning("以下價格、財務與法人資料為合成驗收資料；不要拿去委託交易。")

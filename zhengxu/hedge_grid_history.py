@@ -135,7 +135,12 @@ def read_hedge_grid_history(primary, hedge, start, end, *, portfolio_symbols=(),
     otc_reports = cache(read_otc_month)
     source_urls = dict.fromkeys(sources)
     otc_fingerprints = {}
-    for symbol in dict.fromkeys(name for name,_ in names):
+    roles = {primary:["主要標的"], hedge:["避險標的"]}
+    for symbol, _ in names[2:]:
+        if "投資組合成分" not in roles.setdefault(symbol, []):
+            roles[symbol].append("投資組合成分")
+    for symbol, role_names in roles.items():
+        label = f"{'／'.join(role_names)} {symbol}"
         try:
             raw = _remove_closed_session_carries(read_assets(symbol, sessions, currency),verified_closed)
             if price_only:
@@ -148,14 +153,14 @@ def read_hedge_grid_history(primary, hedge, start, end, *, portfolio_symbols=(),
                 source_urls.update(dict.fromkeys(report.source for report in checked.reports))
                 otc_fingerprints.update({report.source:report.sha256 for report in checked.reports})
         except ValueError as error:
-            raise HedgeGridHistoryUnavailable(f"{symbol} 的交易日或公司事件尚未通過核對。{error}") from error
+            raise HedgeGridHistoryUnavailable(f"{label} 的交易日或公司事件尚未通過核對。{error}") from error
         except (ArithmeticError, RuntimeError, TypeError, KeyError, OSError, YFException):
-            raise HedgeGridHistoryUnavailable(f"{symbol} 暫時無法取得可核對的歷史日線。") from None
+            raise HedgeGridHistoryUnavailable(f"{label} 暫時無法取得可核對的歷史日線。") from None
         if not price_only:
             splits = history.index[history["Stock Splits"].ne(0)]
             if len(splits):
                 raise HedgeGridHistoryUnavailable(
-                    f"{symbol} 含拆股或其他股數變動：{_listed_days(splits)}。這段資料待核對後才能比較。"
+                    f"{label} 含拆股或其他股數變動：{_listed_days(splits)}。這段資料待核對後才能比較。"
                 )
         histories[symbol] = history
         if repaired:
