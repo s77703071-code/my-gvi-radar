@@ -19,6 +19,8 @@ from .accounts import (
 )
 from .foundation import AccountScope, Failure, ServiceReadError, feature_enabled
 from .simulation_api import request_simulation_rpc
+from .guest_chart_access import read_guest_modes
+from .guest_chart import render_guest_chart
 from .workbench import (
     _logout_account,
 )
@@ -114,6 +116,17 @@ def render_account_gate():
             render_account_deletion_request(auth_user)
     else:
         st.sidebar.caption("登入後可使用操盤終端，投資組合資料依帳號分開保存。")
+        guest_enabled = feature_enabled("GVI_GUEST_CHART_ONLY") and "market" in read_guest_modes()
+        if not guest_enabled:
+            st.session_state.pop("guest_chart_open", None)
+            st.session_state.pop("guest_chart_result", None)
+        if guest_enabled and st.session_state.get("guest_chart_open") is True:
+            if st.button("返回首頁", key="guest_chart_close"):
+                st.session_state.pop("guest_chart_open", None)
+                st.session_state.pop("guest_chart_result", None)
+                st.rerun()
+            render_guest_chart()
+            st.stop()
         if not st.session_state.get("account_login_view", False):
             st.markdown("""
                 <section class="zhengxu-login-hero">
@@ -123,6 +136,9 @@ def render_account_gate():
             """, unsafe_allow_html=True)
             splash_cols = st.columns([1, 1.3, 1])
             with splash_cols[1]:
+                if guest_enabled and st.button("免登入查 K 線", key="guest_chart_open_button", width="stretch"):
+                    st.session_state["guest_chart_open"] = True
+                    st.rerun()
                 if st.button("🔐 登入或建立帳號", type="primary", use_container_width=True, key="open_account_login"):
                     st.session_state["account_login_view"] = True
                     st.rerun()
