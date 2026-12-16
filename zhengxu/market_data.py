@@ -49,11 +49,11 @@ def is_cache_valid(updated_at):
 
 
 def legacy_gvi_inputs(bv_source, roe_source):
-    """The old positional TWSE/TPEx parser could misread either ratio."""
-    return (
-        isinstance(bv_source, str) and bv_source == "TWSE/TPEx PB估算值",
-        isinstance(roe_source, str) and roe_source == "TWSE/TPEx PB/PE代理值",
-    )
+    """Neither positional fields nor rounded ratio proxies are financial evidence."""
+    bad_book = {"TWSE/TPEx PB估算值", "TWSE/TPEx 同資料日收盤與 PB 估算值"}
+    bad_roe = {"TWSE/TPEx PB/PE代理值", "TWSE/TPEx 同資料日 PB/PE代理值"}
+    return (isinstance(bv_source, str) and bv_source in bad_book,
+            isinstance(roe_source, str) and roe_source in bad_roe)
 
 
 def fetch_tw_official_pb_pe(ticker, *, day=None, report_source_issue=None, include_close=False):
@@ -1522,41 +1522,21 @@ def read_market_snapshot(t, *, stock=None, info=None, report_parse_error=None, r
         book_value = None
     bv_source = "yfinance 最新財報" if book_value is not None else None
     roe_val = parse_roe(info.get("returnOnEquity"))
-    roe_source = "yfinance 最新財報" if roe_val is not None else None
+    roe_source = "Yahoo Finance ROE（財報期間未提供）" if roe_val is not None else None
 
-    needs_tw_backup = t.endswith((".TW", ".TWO")) and (book_value is None or roe_val is None)
-    history_day = historical_close = None
-    if price is None or needs_tw_backup:
+    if price is None:
         try:
             hist = stock.history(period="5d", auto_adjust=False)
             if isinstance(hist.index, pd.DatetimeIndex) and "Close" in hist and not hist.empty:
                 closes = pd.to_numeric(hist["Close"], errors="coerce").sort_index()
                 closes = closes.loc[closes.index.notna() & np.isfinite(closes) & (closes > 0)]
                 if not closes.empty:
-                    stamp = closes.index[-1]
-                    history_day = (stamp.tz_convert("Asia/Taipei") if stamp.tzinfo and needs_tw_backup else stamp).date()
-                    historical_close = float(closes.iloc[-1])
+                    price = float(closes.iloc[-1])
         except Exception:
             if report_source_issue is not None:
                 report_source_issue("Yahoo Finance 歷史收盤", "讀取失敗")
-        if price is None:
-            price = historical_close
-
-    if needs_tw_backup:
-        official_pb, official_pe, official_close = fetch_tw_official_pb_pe(
-            t, day=history_day, include_close=True, report_source_issue=report_source_issue,
-        )
-        # If the report has no own close (e.g. TPEx), the unadjusted history used
-        # to request the exact same report date is the only allowed denominator.
-        compatible_close = official_close if official_close is not None and official_close > 0 else historical_close
-        if price is None:
-            price = compatible_close
-        if book_value is None and compatible_close and official_pb and official_pb > 0:
-            book_value = compatible_close / official_pb
-            bv_source = "TWSE/TPEx 同資料日收盤與 PB 估算值"
-        if roe_val is None and official_pe and official_pe > 0 and official_pb and official_pb > 0:
-            roe_val = parse_roe(official_pb / official_pe)
-            roe_source = "TWSE/TPEx 同資料日 PB/PE代理值"
+    # Taiwan's rounded P/B and P/E are reference ratios only. They no longer
+    # generate book value or ROE, or write those estimates to market_data.
 
     # 美股/其他市場彈性回退機制 (1Q -> 半年 -> 1年)
     if (".TW" not in t and ".TWO" not in t) and (book_value is None or roe_val is None):

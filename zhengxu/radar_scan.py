@@ -58,9 +58,6 @@ def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, inf
     bv_source = row.get("bv_source")
     roe_source = row.get("roe_source")
     taiwan = symbol.endswith((".TW", ".TWO"))
-    if taiwan:
-        bad_book = bad_book or bv_source == "TWSE/TPEx 同資料日收盤與 PB 估算值"
-        bad_roe = bad_roe or roe_source == "TWSE/TPEx 同資料日 PB/PE代理值"
     book = None if bad_book else _finite_number(row.get("book_value"))
     book_source = bv_source if book is not None and book > 0 and isinstance(bv_source, str) else ""
     if book is None or book <= 0:
@@ -76,7 +73,7 @@ def evaluate_radar_scan(symbol, timeframe, history, row, company, chosen, *, inf
     if roe is None:
         roe = parse_roe(info.get("returnOnEquity"))
         if roe is not None:
-            roe_source = "Yahoo Finance 公司資料"
+            roe_source = "Yahoo Finance ROE（財報期間未提供）"
     gvi = calculate_gvi(price, book, roe) if price is not None and book and book > 0 and roe is not None else None
     momentum = calculate_momentum(price, closes) if price is not None else None
     previous = calculate_momentum(float(closes.iloc[-2]), closes.iloc[:-1]) if len(closes) > 50 else None
