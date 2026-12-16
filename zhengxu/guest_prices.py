@@ -1,6 +1,7 @@
 """Public price feeds limited to the licensed TWSE daily dataset and its archived copies."""
 from datetime import date
 from io import StringIO
+import os
 from pathlib import Path
 import re
 
@@ -38,13 +39,43 @@ def parse_open_data(content, codes):
     return day,subset
 
 
+def archive_directory(*, require_config=False):
+    override=os.environ.get("GVI_GUEST_OHLCV_ARCHIVE_DIR")
+    if not override:
+        if require_config:
+            raise ValueError("請先設定持久的開放日成交封存目錄。")
+        return ARCHIVE
+    result=Path(override)
+    if not result.is_absolute() or result.is_symlink():
+        raise ValueError("封存目錄設定無法核對。")
+    return result
+
+
+def fetch_open_data():
+    # Fixed licensed daily release; never accept a caller-supplied URL or redirects.
+    with requests.get(CSV_URL,timeout=(3,6),allow_redirects=False,stream=True) as reply:
+        if reply.status_code != 200:
+            raise ValueError("公開日成交來源暫不可用。")
+        content=bytearray()
+        for chunk in reply.iter_content(chunk_size=16_384):
+            content.extend(chunk)
+            if len(content)>LIMIT:
+                raise ValueError("公開日成交檔超過大小上限。")
+    return bytes(content)
+
+
 @st.cache_data(ttl=900,max_entries=2,show_spinner=False)
 def read_twse_public(codes, not_after):
     """No user-specified URLs, keys or files. A dated local archive is optional."""
     day_limit=date.fromisoformat(not_after)
     observations={}
-    if ARCHIVE.is_dir():
-        for path in sorted(ARCHIVE.iterdir(),reverse=True)[:270]:
+    try:
+        directory = archive_directory()
+        candidates = sorted(directory.iterdir(),reverse=True)[:270] if directory.is_dir() else ()
+    except (OSError,ValueError):
+        candidates = ()
+    if candidates:
+        for path in candidates:
             if (not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\.csv",path.name) or path.is_symlink()
                     or not path.is_file() or path.stat().st_size > LIMIT):
                 continue
@@ -56,15 +87,7 @@ def read_twse_public(codes, not_after):
                 continue
             observations[day]=rows
     try:
-        with requests.get(CSV_URL,timeout=(3,6),allow_redirects=False,stream=True) as reply:
-            if reply.status_code != 200:
-                raise ValueError("Open data unavailable")
-            content=bytearray()
-            for chunk in reply.iter_content(chunk_size=16_384):
-                content.extend(chunk)
-                if len(content)>LIMIT:
-                    raise ValueError("Open data size exceeded")
-        day,rows=parse_open_data(bytes(content),codes)
+        day,rows=parse_open_data(fetch_open_data(),codes)
         if day<=day_limit:
             observations[day]=rows
     except (ValueError,OSError,requests.RequestException):
