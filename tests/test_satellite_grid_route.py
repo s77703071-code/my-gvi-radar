@@ -23,6 +23,10 @@ def test_satellite_route_is_flagged_and_refuses_nonverified_investment(monkeypat
         app.radio(key=GRID_PAGE_KEY).set_value(SATELLITE_GRID).run()
         assert not app.exception and any("資料不足，僅觀察" in w.value for w in app.info)
         assert not app.success and not app.table
+        marker = next(w for w in app.selectbox if w.label == "研究分類（僅本次登入）")
+        marker.set_value("衛星").run()
+        assert not app.success and any("資料不足，僅觀察" in w.value for w in app.info)
+        assert "衛星" in app.session_state["satellite_grid:17:tier_marks"].values()
         app.checkbox(key="satellite_grid:17:demo").check().run()
         assert not app.exception and any("67.90–126.10" in w.value for w in app.caption)
         assert any("最多 10 股" in w.value for w in app.success), [w.value for w in app.success + app.warning]
@@ -52,3 +56,17 @@ def test_satellite_route_is_flagged_and_refuses_nonverified_investment(monkeypat
         app.run()
         assert not app.exception and not app.success
         assert any("不足以容納一股" in w.value for w in app.warning)
+
+
+def test_logout_removes_satellite_drafts_and_positions():
+    app = AppTest.from_string("""
+import streamlit as st
+from zhengxu.workbench import _logout_account
+st.session_state["satellite_grid:17:tier_marks"] = {"1815.TWO": "衛星"}
+st.session_state["satellite_grid:17:positions"] = {"symbol": "1815.TWO"}
+st.session_state["auth_user"] = {"id": 17}
+_logout_account()
+st.text(str(sorted(st.session_state.keys())))
+""").run()
+    assert not app.exception
+    assert "satellite_grid" not in app.text[0].value and "auth_user" not in app.text[0].value

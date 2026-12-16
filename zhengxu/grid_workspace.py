@@ -39,7 +39,7 @@ def render_grid_workspace(account, selected_stock, explanation_style):
         _render_hedge_workspace(account,grid=True,default_stock=selected_stock)
         return
     if page == SATELLITE_GRID:
-        render_satellite_grid(account)
+        render_satellite_grid(account, selected_stock)
         return
     if page == FIXED_GRID_PAGE:
         render_fixed_grid(selected_stock)
