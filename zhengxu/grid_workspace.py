@@ -16,6 +16,7 @@ from .workbench import _render_hedge_workspace, read_grid_research_portfolio
 LABELS = {GRID_GENERATOR:"參數生成",GRID_COMPARE:"傳統網格與比較",DUAL_GRID_MODULE:"智慧型雙策略"}
 JOINT_STUDY = "網格與避險回測"
 HEDGE_GRID = "對沖網格研究"
+LABELS[HEDGE_GRID] = "對沖網格"
 
 
 def render_grid_workspace(account, selected_stock, explanation_style):

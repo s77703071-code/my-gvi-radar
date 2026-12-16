@@ -183,7 +183,7 @@ def run():
             st.session_state["platform_access_open"] = scope
             st.rerun()
 
-    navigation.markdown("### 🧭 核心策略模組導航")
+    navigation.markdown("### 選單")
     grid_workspace_enabled = feature_enabled("GVI_GRID_WORKSPACE")
     if grid_workspace_enabled:
         modules = {
@@ -259,7 +259,7 @@ def run():
             for name, status, hint in analysis_feature_statuses(feature_enabled("GVI_RADAR_FACTOR_STUDY")):
                 st.markdown(f"**{name}｜{status}**")
                 st.caption(hint)
-    navigation.markdown("### 🗣️ 解說風格與版面")
+    navigation.markdown("### 顯示設定")
     explanation_style = navigation.radio(
         "選擇顯示方式",
         options=["一般白話｜專業易讀", "生動童趣｜生活比喻"],

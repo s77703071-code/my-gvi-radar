@@ -72,12 +72,19 @@ RESEARCH_NOTES_LABEL = "研究筆記"
 STOCK_DIAGNOSIS_LABEL = "個股診斷"
 
 
+def _plain_label(label):
+    if not isinstance(label, str):
+        return label
+    prefix, separator, rest = label.partition(" ")
+    return rest if separator and prefix and not any(char.isalnum() for char in prefix) else label
+
+
 def module_display_name(module):
-    return MODULE_LABELS.get(module, module)
+    return _plain_label(MODULE_LABELS.get(module, module))
 
 
 def group_display_name(group):
-    return GROUP_LABELS.get(group, group)
+    return _plain_label(GROUP_LABELS.get(group, group))
 
 
 

@@ -26,6 +26,8 @@ def test_labels_are_short_but_keep_the_exact_route_and_group_keys():
     assert module_display_name(PORTFOLIO) == "投資組合"
     assert group_display_name(MODULE_GROUPS[PORTFOLIO]) == "資產"
     assert module_display_name(None) is None
+    assert group_display_name("⚙️ 管理") == "管理"
+    assert module_display_name("🛡️ 智慧避險") == "智慧避險"
     assert group_display_name("外掛類別") == "外掛類別"
 
 
@@ -39,6 +41,7 @@ def test_real_sidebar_buttons_dispatch_original_keys_and_return_to_home(monkeypa
     ):
         app = AppTest.from_string(SCRIPT).run()
         assert not app.exception and app.text[0].value == "投資工作台"
+        assert {"### 選單","### 顯示設定"} <= {formatted.value for formatted in app.markdown}
         assert {x.label for x in app.get("expander")} >= {"看盤","策略","選股","資產"}
         for label, route in (("K線圖",CHART),("網格",GRID_WORKSPACE),("法人排行",TOP),("投資組合",PORTFOLIO)):
             next(w for w in app.button if w.label==label and w.key.startswith("workbench_menu_")).click().run()

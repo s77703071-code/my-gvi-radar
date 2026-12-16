@@ -36,7 +36,7 @@ class MobileRouteAndChartTests(unittest.TestCase):
     def test_submit_routes_to_klines_and_replaces_symbol_and_module(self):
         app = AppTest.from_string(_UI).run()
         self.assertEqual([header.value for header in app.subheader], ["投資工作台"])
-        submit = lambda: next(button for button in app.button if button.label == "開啟個股 K 線").click().run()
+        submit = lambda: next(button for button in app.button if button.label == "查看").click().run()
         submit()
         # Verified against TPEx and the issuer (IGS), not a romanized name guess.
         self.assertEqual([header.value for header in app.subheader], ["鈊象（3293.TWO）"])
@@ -56,7 +56,7 @@ class MobileRouteAndChartTests(unittest.TestCase):
         app = AppTest.from_string(_UI).run()
         def submit(query):
             app.text_input(key="stock_search_query").set_value(query)
-            next(x for x in app.button if x.label == "開啟個股 K 線").click().run()
+            next(x for x in app.button if x.label == "查看").click().run()
             self.assertFalse(app.exception)
 
         submit(" 長榮 ")
@@ -89,7 +89,7 @@ class MobileRouteAndChartTests(unittest.TestCase):
             app = AppTest.from_string(script).run()
             def submit(value):
                 app.text_input(key="stock_search_query").set_value(value)
-                next(button for button in app.button if button.label == "開啟個股 K 線").click().run()
+                next(button for button in app.button if button.label == "查看").click().run()
                 self.assertFalse(app.exception)
 
             for query, resolved, title in ((" 2603 ", "2603.TW", "長榮（2603.TW）"),
