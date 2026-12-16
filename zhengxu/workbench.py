@@ -87,7 +87,7 @@ def _logout_account():
             "account_profile_", "account_research_export_", "account_membership_export_",
             "account_trade_export_", "account_community_export_", "account_deletion_",
             "ai_report_", "ai_provider_", "send_ai_report_email_",
-            "stock_screen_", "research_note_",
+            "stock_screen_", "research_note_", "satellite_grid:",
             "workbench_", "stock_search_", "trader_watchlist_", "trader_watch_ticker_", "observer_action_notice_",
         )):
             st.session_state.pop(key, None)
