@@ -10,7 +10,7 @@ from streamlit.testing.v1 import AppTest
 from zhengxu import application, panel, radar_view
 from zhengxu.module_registry import RADAR_DISPLAY_NAME
 from zhengxu.taiwan_financials import SOURCES
-from zhengxu.taiwan_radar_book import FEEDS, TaiwanRadarBooks
+from zhengxu.taiwan_radar_book import FEEDS, TW_CATEGORY_FEEDS, TaiwanRadarBooks
 
 
 def csv_http(*rows):
@@ -55,9 +55,14 @@ def test_official_book_does_not_reuse_wrong_market_or_future_report():
 
 def test_radar_entry_records_batched_book_provenance_and_drops_proxies(monkeypatch):
     symbols = ("2603.TW", "2207.TW", "3293.TWO", "1815.TWO")
-    fetch = Mock(side_effect=lambda url, **_: json_http(
-        balance_row("2603", "65.25"), balance_row("2207", "33.7")
-    ) if url == SOURCES["twse_balance"].url else csv_http("1151215,115,3,3293,55", "1151215,115,3,1815,23"))
+    def official(url, **_):
+        if url == SOURCES["twse_balance"].url:
+            return json_http(balance_row("2603", "65.25"))
+        if url == TW_CATEGORY_FEEDS["diversified"][1]:
+            return json_http(balance_row("2207", "33.7"))
+        assert url == FEEDS["TWO"][1]
+        return csv_http("1151215,115,3,3293,55", "1151215,115,3,1815,23")
+    fetch = Mock(side_effect=official)
     monkeypatch.setattr(application, "init_db", lambda: None)
     monkeypatch.setattr(application, "render_account_gate", lambda: {"id": 17})
     monkeypatch.setattr(application, "read_access", lambda *_: {})
@@ -91,14 +96,15 @@ def test_radar_entry_records_batched_book_provenance_and_drops_proxies(monkeypat
     assert report["1815.TWO"]["status"] == "資料不足"
     assert "缺有效 ROE" in report["1815.TWO"]["reason"]
     assert "缺正值每股淨值" not in report["1815.TWO"]["reason"]
-    assert fetch.call_count == 2
+    assert fetch.call_count == 3
+    assert "異業資產負債表" in report["2207.TW"]["details"][0]["每股淨值來源"]
 
 
 def test_failed_provider_is_reported_once_per_symbol_but_fetched_once_per_market():
     fetch = Mock(side_effect=TimeoutError("upstream details must never reach the view"))
     audit = Mock()
     books = TaiwanRadarBooks(fetch, read_clock)
-    for symbol in ("2603.TW", "2207.TW"):
+    for symbol in ("2603.TW", "2317.TW"):
         assert books.read(symbol, date(2026, 12, 15), audit) == (
             None, "TWSE 一般業資產負債表：逾時"
         )
@@ -114,3 +120,28 @@ def test_twse_schema_failure_uses_csv_once_without_backfilling_earlier_price():
     value, source = batch.read("2603.TW", date(2026, 12, 16))
     assert value == 42.15 and "OpenAPI" not in source
     assert [call.args[0] for call in fetch.call_args_list] == [SOURCES["twse_balance"].url, FEEDS["TW"][1]]
+
+
+
+def test_financial_holding_plate_is_batched_and_keeps_date_and_issuer_boundaries():
+    def official(url, **_):
+        assert url == TW_CATEGORY_FEEDS["financial_holding"][1]
+        return json_http(balance_row("2881", "12.5", "1151216"),
+                         balance_row("2882", "3", "1151216"),
+                         balance_row("2891", "0", "1151216"))
+    fetch = Mock(side_effect=official)
+    batch = TaiwanRadarBooks(fetch, read_clock)
+    assert "晚於價格日期" in batch.read("2881.TW", date(2026, 12, 15))[1]
+    assert batch.read("2881.TW", date(2026, 12, 16))[0] == 12.5
+    assert "金控業資產負債表" in batch.read("2882.TW", date(2026, 12, 16))[1]
+    assert "沒有正值" in batch.read("2891.TW", date(2026, 12, 16))[1]
+    assert fetch.call_count == 1
+
+
+def test_category_failure_is_not_hidden_by_general_data():
+    fetch = Mock(side_effect=TimeoutError())
+    audit = Mock()
+    batch = TaiwanRadarBooks(fetch, read_clock)
+    value, reason = batch.read("2207.TW", date(2026, 12, 16), audit)
+    assert value is None and "異業資產負債表" in reason and "逾時" in reason
+    assert fetch.call_count == 1 and audit.call_count == 1
