@@ -2,7 +2,6 @@
 
 from dataclasses import replace
 import pandas as pd
-import requests
 import sqlite3
 from time import monotonic
 import streamlit as st
@@ -21,7 +20,8 @@ from .radar_opportunities import explore_radar
 from .radar_factor_view import render_financial_study, render_momentum_study
 from .radar_watch_view import render_radar_watches
 from .radar_risk import RiskFinding, risk_status
-from .radar_scan import evaluate_radar_scan
+from .market_source_diagnostics import source_failure_kind
+from .radar_scan import _company_info, evaluate_radar_scan
 from .radars import (
     filter_radar_matches,
     qarp_scan_summary,
@@ -112,6 +112,13 @@ def _render_scan_audit(audit):
         f"未達門檻 {counts['未達門檻']} 檔｜資料不足 {counts['資料不足']} 檔｜"
         f"未完成掃描 {counts['未完成掃描']} 檔（逾時跳過 {len(skipped_timeouts)} 檔）。"
     )
+    with_source_issue = sum(
+        row.get("known_source_failure", False) for row in records.values() if row["status"] == "資料不足"
+    )
+    if counts["資料不足"]:
+        st.caption(f"資料不足中：{with_source_issue} 檔同時有來源異常，"
+                   f"{counts['資料不足'] - with_source_issue} 檔未觀察到明確來源異常。"
+                   "這是診斷線索，不代表來源異常就是唯一原因。")
     if timed_out:
         st.caption("觀察到來源逾時：" + "、".join(timed_out) + "。如有其他可用來源，標的仍可繼續判讀。")
     with st.expander("查看淘汰原因、資料缺口及來源警示"):
@@ -365,9 +372,11 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, 
             row = cached.get(t, {})
             report_issue = lambda source, kind, symbol=t: source_issues[symbol].append((source, kind))
             try:
+                company = yf.Ticker(t)
+                info = _company_info(company, report_issue)
                 legacy = any(legacy_gvi_inputs(row.get("bv_source"), row.get("roe_source")))
                 if len(row) == 0 or legacy or not is_cache_valid(row.get("updated_at")):
-                    refreshed = signature_save_to_db(t, report_source_issue=report_issue)
+                    refreshed = signature_save_to_db(t, report_source_issue=report_issue, stock=company, info=info)
                     if refreshed is not None:
                         row = refreshed
                 ch_name = STOCK_NAME_MAP.get(t, t)
@@ -379,15 +388,15 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, 
                     else:
                         df_hist = yf.download(t, period=cfg["p"], interval=cfg["i"], progress=False, timeout=8)
                 except Exception as error:
-                    kind = "逾時" if isinstance(error, (requests.exceptions.Timeout, TimeoutError)) else "讀取失敗"
+                    kind = source_failure_kind(error)
                     report_issue("Yahoo Finance 歷史 K 棒", kind)
                     df_hist = pd.DataFrame(columns=["Close", "Low", "Volume"], index=pd.DatetimeIndex([]))
                 if df_hist is None or df_hist.empty:
                     if not any(source == "Yahoo Finance 歷史 K 棒" for source, _ in source_issues[t]):
                         report_issue("Yahoo Finance 歷史 K 棒", "來源未提供資料")
                     df_hist = pd.DataFrame(columns=["Close", "Low", "Volume"], index=pd.DatetimeIndex([]))
-                observation = evaluate_radar_scan(t, selected_tf, df_hist, row, yf.Ticker(t), chosen,
-                                                  report_source_issue=report_issue)
+                observation = evaluate_radar_scan(t, selected_tf, df_hist, row, company, chosen,
+                                                  info=info, report_source_issue=report_issue)
                 gvi_live,momentum_value,fcf_yield,peg_val = observation.evidence.values
                 risk_findings = observation.evidence.findings
                 try:
@@ -421,7 +430,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, 
                     'fcf_raw': fcf_yield
                 })
             except Exception as error:
-                kind = "逾時" if isinstance(error, (requests.exceptions.Timeout, TimeoutError)) else "計算或讀取失敗"
+                kind = source_failure_kind(error)
                 skipped[t] = f"個股掃描{kind}"
                 report_issue("個股掃描", kind)
 

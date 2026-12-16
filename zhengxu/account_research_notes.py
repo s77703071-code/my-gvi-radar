@@ -7,12 +7,13 @@ import streamlit as st
 from .foundation import AccountScope, ServiceReadError, feature_enabled
 from .simulation_api import request_simulation_rpc
 
+MAX_NOTE_LENGTH = 2000
 EMPTY_NOTE = {"note": "", "target": None, "grid_low": None, "grid_high": None}
 
 
 def validated_note(note, target, grid_low, grid_high):
-    if not isinstance(note, str) or len(note) > 2000:
-        raise ValueError("備註最多 2,000 字。")
+    if not isinstance(note, str) or len(note) > MAX_NOTE_LENGTH:
+        raise ValueError(f"備註最多 {MAX_NOTE_LENGTH:,} 字；未儲存，本次未變更已保存的備註。")
     for number in (target, grid_low, grid_high):
         if number is not None and (type(number) not in (int, float, Decimal)
                                    or not isfinite(number) or not 0 < number <= 1e9):
@@ -51,7 +52,8 @@ def render_research_notes(account, kind, options):
             st.session_state[key + field] = float(value) if isinstance(value, (int, Decimal)) else value
         st.session_state[key + "loaded"] = True
     with st.form(key + "edit"):
-        note = st.text_area("備註／研究理由", max_chars=2000, key=key + "note")
+        note = st.text_area(f"備註／研究理由（最多 {MAX_NOTE_LENGTH:,} 字）", key=key + "note",
+                            help="超過上限時會保留草稿並拒絕儲存，不會截斷或覆蓋已儲存的備註。")
         values = {}
         if kind == "watch":
             for field, label in (("target", "目標價"), ("grid_low", "網格下限"), ("grid_high", "網格上限")):

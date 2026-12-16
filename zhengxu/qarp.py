@@ -5,6 +5,8 @@ from math import isfinite
 
 import pandas as pd
 
+from .market_source_diagnostics import read_with_source_status
+
 
 @dataclass(frozen=True)
 class Metric:
@@ -43,13 +45,6 @@ def _positive(value):
     return value if value is not None and value > 0 else None
 
 
-def _safe_attr(company, name):
-    try:
-        return getattr(company, name, None)
-    except Exception:
-        return None
-
-
 def _dated_row(frame, labels, cutoff):
     if not isinstance(frame, pd.DataFrame):
         return {}
@@ -82,7 +77,7 @@ def _dated_row(frame, labels, cutoff):
     return {}
 
 
-def _cash_flow(company, info, cutoff):
+def _cash_flow(company, info, cutoff, report):
     provider = _number(info.get("freeCashflow"))
     if provider is not None:
         return Metric(provider, "Yahoo Finance 自由現金流欄位")
@@ -95,7 +90,11 @@ def _cash_flow(company, info, cutoff):
         (True, "quarterly_cashflow", "同期間近四季"),
         (False, "cashflow", "同期間最新年度"),
     ):
-        frame = _safe_attr(company, attr)
+        source = "Yahoo Finance 近四季現金流量表" if quarterly else "Yahoo Finance 年度現金流量表"
+        frame, failure = read_with_source_status(lambda: getattr(company, attr, None), source, report)
+        if failure:
+            missing.append(f"{source}：{failure}")
+            continue
         ocf, capex, direct = (_dated_row(frame, labels, cutoff) for labels in (o_labels, c_labels, f_labels))
         values = dict(direct)
         for day in ocf.keys() & capex.keys():
@@ -114,7 +113,7 @@ def _cash_flow(company, info, cutoff):
     return Metric(None, "；".join(missing))
 
 
-def _peg(company, info, cutoff):
+def _peg(company, info, cutoff, report):
     for field in ("pegRatio", "trailingPegRatio"):
         value = _positive(info.get(field))
         if value is not None:
@@ -124,7 +123,11 @@ def _peg(company, info, cutoff):
         return Metric(None, "無有效正值 PEG；缺正值近四季本益比（trailingPE）")
     # Quote summary earningsGrowth is not verified as full-year growth.
     # Use like-for-like annual EPS periods instead of treating a quarter as an annual rate.
-    eps = _dated_row(_safe_attr(company, "income_stmt"), ("Diluted EPS", "Basic EPS"), cutoff)
+    source = "Yahoo Finance 年度損益表（EPS）"
+    statement, failure = read_with_source_status(lambda: getattr(company, "income_stmt", None), source, report)
+    if failure:
+        return Metric(None, f"無有效正值 PEG；{source}：{failure}")
+    eps = _dated_row(statement, ("Diluted EPS", "Basic EPS"), cutoff)
     years = sorted(eps, reverse=True)[:2]
     period = f"{years[1]:%Y-%m-%d} 至 {years[0]:%Y-%m-%d}" if len(years) == 2 else None
     if len(years) != 2 or not 330 <= (years[0] - years[1]).days <= 400:
@@ -136,16 +139,16 @@ def _peg(company, info, cutoff):
                   "Yahoo Finance 近四季本益比 ÷ 歷史年度 EPS 成長率（估算，非預測）", period)
 
 
-def _dividend(company, price, price_day):
+def _dividend(company, price, price_day, report):
     price = _positive(price)
     if price is None or price_day is None:
         return Metric(None, "缺有效價格或價格日期，無法計算股利殖利率")
     # A valid dated dividend event can support a positive observed yield.
     # Missing/empty events alone never prove that the company paid zero.
-    try:
-        dividends = company.get_dividends(period="2y")
-    except Exception:
-        dividends = None
+    source = "Yahoo Finance 股利紀錄"
+    dividends, failure = read_with_source_status(lambda: company.get_dividends(period="2y"), source, report)
+    if failure:
+        return Metric(None, f"{source}：{failure}；不能視為零")
     price_day = pd.Timestamp(price_day).tz_localize(None).normalize()
     start = price_day - pd.Timedelta(days=365)
     if isinstance(dividends, pd.Series) and not dividends.empty:
@@ -161,25 +164,34 @@ def _dividend(company, price, price_day):
 
 
 def read_qarp_inputs(company, info, *, cached_market_cap=None, price=None, price_day=None,
-                     now=None, include_dividend=False):
+                     now=None, include_dividend=False, report_source_issue=None):
     """Return known fields and reasons; optional quote outages do not raise."""
     info = info or {}
     cutoff = pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now)
     cutoff = cutoff.tz_localize(None).normalize()
-    fcf = _cash_flow(company, info, cutoff)
+    fcf = _cash_flow(company, info, cutoff, report_source_issue)
     cap = _positive(info.get("marketCap"))
     cap_source = "Yahoo Finance 市值欄位"
     if cap is None:
         cap = _positive(cached_market_cap)
         cap_source = "原市值快取（市值日期未提供）"
     if cap is None and fcf.value is not None:
-        fast = _safe_attr(company, "fast_info")
-        try:
-            cap = _positive(fast["market_cap"])
-        except Exception:
-            pass
-        cap_source = "Yahoo Finance 快速市值欄位"
-    cap_metric = Metric(cap, cap_source if cap is not None else "缺有效正值市值")
+        source = "Yahoo Finance 快速市值欄位"
+
+        def fast_cap():
+            fast = getattr(company, "fast_info", None)
+            if fast is None:
+                return None
+            try:
+                return _positive(fast["market_cap"])
+            except KeyError:
+                return None
+
+        cap, failure = read_with_source_status(fast_cap, source, report_source_issue)
+        cap_source = f"{source}：{failure}" if failure else source
+    else:
+        failure = None
+    cap_metric = Metric(cap, cap_source if cap is not None or failure else "缺有效正值市值")
     financial_currency = info.get("financialCurrency")
     quote_currency = info.get("currency")
     if financial_currency and quote_currency and financial_currency != quote_currency:
@@ -190,6 +202,6 @@ def read_qarp_inputs(company, info, *, cached_market_cap=None, price=None, price
     else:
         yield_pct = Metric(fcf.value / cap * 100,
                            f"{fcf.source} ÷ {cap_metric.source}", fcf.period)
-    peg = _peg(company, info, cutoff)
-    div = _dividend(company, price, price_day) if include_dividend else Metric(None, "本次未查詢股利")
+    peg = _peg(company, info, cutoff, report_source_issue)
+    div = _dividend(company, price, price_day, report_source_issue) if include_dividend else Metric(None, "本次未查詢股利")
     return QarpInputs(fcf, cap_metric, yield_pct, peg, div)
