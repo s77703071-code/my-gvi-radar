@@ -178,8 +178,6 @@ def render_stock_diagnosis(
     grid_advice_metrics = None
     df_chart = None
     if selected_stock:
-        if show_official_close:
-            render_official_close(selected_stock, auth_user)
         try:
             conn = sqlite3.connect(DB_FILE)
             c = conn.cursor()
@@ -215,6 +213,8 @@ def render_stock_diagnosis(
                     st.caption("舊版估值欄位尚未重新核對，未納入 GVI。")
 
             df_chart, quote = load_chart_market_quote(selected_stock, cfg)
+            if show_official_close:
+                render_official_close(selected_stock, auth_user, chart_quote=quote)
             if df_chart is not None:
                 quote_failed = quote.status is QuoteStatus.LAST_VALID
                 if quote_failed:
