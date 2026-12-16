@@ -31,7 +31,7 @@ from .member_store_view import render_member_store
 from .module_registry import (BACKGROUND, COMMUNITY, COMPETITION, DUAL_GRID_MODULE, EDUCATION,
                               GRID_GENERATOR, GRID_PAGE_KEY, GRID_PAGES, GRID_WORKSPACE, HEDGE, HISTORICAL_REPLAY,
                               MEMBER_BENEFITS, MEMBER_STORE, MODULE_GROUPS, PAPER_TRADING, TRADE_JOURNAL,
-                              analysis_feature_statuses, module_display_name)
+                              analysis_feature_statuses, group_display_name, module_display_name)
 from .paper_view import render_paper
 from .platform_access_view import ROUTES, read_access, render_platform_access, show_if_allowed
 from .release_identity import source_fingerprint
@@ -183,7 +183,7 @@ def run():
             st.session_state["platform_access_open"] = scope
             st.rerun()
 
-    navigation.markdown("### 🧭 核心策略模組導航")
+    navigation.markdown("### 選單")
     grid_workspace_enabled = feature_enabled("GVI_GRID_WORKSPACE")
     if grid_workspace_enabled:
         modules = {
@@ -232,7 +232,7 @@ def run():
     elif st.session_state.get("sidebar_strategy_selector") == BACKGROUND:
         st.session_state.pop("sidebar_strategy_selector", None)
     workbench_open = st.session_state.get("workbench_open", not st.session_state.get("sidebar_strategy_selector"))
-    if navigation.button("返回分析面板" if workbench_open else "投資工作台",
+    if navigation.button("回模組" if workbench_open else "回首頁",
                          key="workbench_toggle", width="stretch"):
         st.session_state["workbench_open"] = not workbench_open
         if workbench_open and not st.session_state.get("sidebar_strategy_selector"):
@@ -243,13 +243,13 @@ def run():
         options=list(modules),
         index=None,
         placeholder="選擇分析面板",
-        format_func=lambda module: f"{modules[module]}｜{module_display_name(module)}",
+        format_func=lambda module: f"{group_display_name(modules[module])}｜{module_display_name(module)}",
         key="sidebar_strategy_selector",
         on_change=_close_workbench_on_module_change,
     )
     with navigation.container(key="workbench_navigation"):
         for group in dict.fromkeys(modules.values()):
-            with st.expander(group, expanded=not workbench_open and modules.get(selected_module) == group):
+            with st.expander(group_display_name(group), expanded=not workbench_open and modules.get(selected_module) == group):
                 for index, (module, category) in enumerate(modules.items()):
                     if category == group:
                         st.button(module_display_name(module), key=f"workbench_menu_{index}", width="stretch",
@@ -259,7 +259,7 @@ def run():
             for name, status, hint in analysis_feature_statuses(feature_enabled("GVI_RADAR_FACTOR_STUDY")):
                 st.markdown(f"**{name}｜{status}**")
                 st.caption(hint)
-    navigation.markdown("### 🗣️ 解說風格與版面")
+    navigation.markdown("### 顯示設定")
     explanation_style = navigation.radio(
         "選擇顯示方式",
         options=["一般白話｜專業易讀", "生動童趣｜生活比喻"],

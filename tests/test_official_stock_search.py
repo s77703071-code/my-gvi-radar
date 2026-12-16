@@ -45,5 +45,5 @@ else:
         next(w for w in app.button if w.label=="搜尋").click().run()
         assert not app.exception and app.subheader[0].value == "兆豐金（2886.TW）"
         app.text_input(key="stock_search_query").set_value("1815")
-        next(w for w in app.button if w.label=="開啟個股 K 線").click().run()
+        next(w for w in app.button if w.label=="查看").click().run()
         assert not app.exception and app.subheader[0].value == "富喬（1815.TWO）"

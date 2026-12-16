@@ -85,7 +85,7 @@ render_analysis({"id": owner}, "2603.TW", "📊 當日全市場三大法人佔�
 
     def test_gvi_label_tracks_flag_while_other_features_are_honest_about_placement(self):
         self.assertEqual(analysis_feature_statuses(False)[0][1], "此環境未開放")
-        self.assertIn("三核心策略雷達", analysis_feature_statuses(True)[0][2])
+        self.assertIn("選股雷達", analysis_feature_statuses(True)[0][2])
         self.assertIn("非獨立模組", analysis_feature_statuses(True)[1][1])
         self.assertEqual(analysis_feature_statuses(True)[2][1], "未開放獨立模組")
 

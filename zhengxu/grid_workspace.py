@@ -7,7 +7,7 @@ from .foundation import feature_enabled
 from .fixed_grid_view import render_fixed_grid
 from .hedge_grid_view import render_hedge_grid
 from .grid_trade_records import LABEL as GRID_RECORDS, grid_record_scope, render_grid_trade_records
-from .module_registry import DUAL_GRID_MODULE, FIXED_GRID_PAGE, GRID_COMPARE, GRID_GENERATOR, GRID_PAGE_KEY, GRID_PAGES
+from .module_registry import DUAL_GRID_MODULE, FIXED_GRID_PAGE, GRID_COMPARE, GRID_GENERATOR, GRID_PAGE_KEY, GRID_PAGES, GRID_WORKSPACE, module_display_name
 from .panel import render_analysis
 from .satellite_grid_view import SATELLITE_FLAG, SATELLITE_GRID, render_satellite_grid
 from .workbench import _render_hedge_workspace, read_grid_research_portfolio
@@ -16,10 +16,11 @@ from .workbench import _render_hedge_workspace, read_grid_research_portfolio
 LABELS = {GRID_GENERATOR:"參數生成",GRID_COMPARE:"傳統網格與比較",DUAL_GRID_MODULE:"智慧型雙策略"}
 JOINT_STUDY = "網格與避險回測"
 HEDGE_GRID = "對沖網格研究"
+LABELS[HEDGE_GRID] = "對沖網格"
 
 
 def render_grid_workspace(account, selected_stock, explanation_style):
-    st.title("智慧網格交易")
+    st.title(module_display_name(GRID_WORKSPACE))
     choices = (*GRID_PAGES,FIXED_GRID_PAGE)
     if feature_enabled("GVI_HEDGE_STUDY"):
         choices = (*choices,JOINT_STUDY)

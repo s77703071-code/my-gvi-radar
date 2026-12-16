@@ -35,7 +35,8 @@ def render_rankings(_render_stock_actions, account):
         state = {"owner": owner}
         st.session_state[_STATE_KEY] = state
 
-    st.markdown("#### 當日全市場三大法人佔股本比 Top 10")
+    st.markdown("#### 法人排行")
+    st.caption("當日全市場三大法人佔股本比 Top 10")
     st.caption("表格的百分比把法人當日買進、賣出或淨流向，換成相對公司已發行股數的規模，並非法人持股比例。正值代表買進多於賣出，負值代表賣出多於買進。榜單列出淨買超較高、淨賣超較高，以及買進或賣出較活躍的前 10 檔；上市與上櫃採各自官方最新資料日。選取股票後，可即時診斷或加入自訂觀察代碼。")
     st.caption(
         f"法人及股本來源：TWSE、TPEx。★ 表示股數佔股本絕對值達 {LARGE_DAILY_TURNOVER_PERCENT:g}%，"

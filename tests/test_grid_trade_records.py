@@ -6,7 +6,7 @@ from streamlit.testing.v1 import AppTest
 
 from zhengxu import application, grid_trade_records as records, grid_workspace
 from zhengxu.foundation import ServiceReadError
-from zhengxu.module_registry import GRID_PAGE_KEY, GRID_WORKSPACE
+from zhengxu.module_registry import GRID_PAGE_KEY, GRID_WORKSPACE, module_display_name
 
 A = "00000000-0000-0000-0000-000000000011"
 B = "00000000-0000-0000-0000-000000000022"
@@ -40,7 +40,7 @@ def test_grid_route_manual_save_unknown_response_retry_and_account_isolation(mon
 
     monkeypatch.setattr(records, "research_table_request", service)
     app = AppTest.from_string("from zhengxu.application import run\nrun()").run()
-    next(w for w in app.button if w.label == GRID_WORKSPACE).click().run()
+    next(w for w in app.button if w.label == module_display_name(GRID_WORKSPACE)).click().run()
     assert records.LABEL not in app.radio(key=GRID_PAGE_KEY).options
     monkeypatch.setenv(records.FEATURE, "1")
     app.run().radio(key=GRID_PAGE_KEY).set_value(records.LABEL).run()

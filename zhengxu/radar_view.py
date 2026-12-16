@@ -103,7 +103,7 @@ def _render_scan_evidence(scope):
                     evidence = replace(evidence,exploration=label,exploration_tolerance=tolerance)
                     candidates[selected] = evidence
         st.caption(evidence.evidence_text())
-        st.button("接續至研究工作流",key="workbench_radar_handoff_button",
+        st.button("開啟研究筆記",key="workbench_radar_handoff_button",
                   on_click=_open_workflow_from_radar,args=(scope,evidence))
 
 

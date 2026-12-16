@@ -3,7 +3,7 @@ from unittest.mock import patch
 from streamlit.testing.v1 import AppTest
 
 from zhengxu import application, grid_workspace
-from zhengxu.module_registry import GRID_PAGE_KEY, GRID_WORKSPACE
+from zhengxu.module_registry import GRID_PAGE_KEY, GRID_WORKSPACE, module_display_name
 from zhengxu.satellite_grid_view import SATELLITE_GRID
 
 
@@ -16,7 +16,7 @@ def test_satellite_route_is_flagged_and_refuses_nonverified_investment(monkeypat
          patch.object(application, "_render_investment_workbench"), \
          patch.object(grid_workspace, "render_analysis"):
         app = AppTest.from_string("from zhengxu.application import run\nrun()").run()
-        next(w for w in app.button if w.label == GRID_WORKSPACE).click().run()
+        next(w for w in app.button if w.label == module_display_name(GRID_WORKSPACE)).click().run()
         assert SATELLITE_GRID not in app.radio(key=GRID_PAGE_KEY).options
         monkeypatch.setenv("GVI_SATELLITE_GRID_RESEARCH", "1")
         app.run()

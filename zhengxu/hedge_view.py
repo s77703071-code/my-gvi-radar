@@ -37,7 +37,7 @@ def _render_study_handoff(scope, state_key):
         symbol = st.selectbox("接續研究的避險標的", tuple(candidates), key=f"{state_key}_candidate")
         evidence = candidates[symbol]
         st.text(evidence.evidence)
-        st.button("接續至研究工作流", key=f"{state_key}_handoff",
+        st.button("開啟研究筆記", key=f"{state_key}_handoff",
                   on_click=_open_workflow_from_hedge, args=(scope, evidence))
 
 

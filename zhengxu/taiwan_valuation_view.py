@@ -70,7 +70,7 @@ def render_taiwan_valuation_history(account):
             st.caption("報表日期及小數精度依各市場原表。取得時間以平台本次查詢為準。")
             if owner is not None:
                 selected = st.selectbox("接續研究的估值標的",tuple(available))
-                st.button("附加估值至研究工作流",key="workbench_valuation_continue",
+                st.button("附加估值至研究筆記",key="workbench_valuation_continue",
                           on_click=_open_valuation_research,args=(owner,available[selected]))
         if missing:
             st.info(f"{selected_day} 的報表沒有 {'、'.join(missing)} 的紀錄。")
