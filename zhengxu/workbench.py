@@ -370,7 +370,7 @@ def _render_module_activity(account):
         st.info("本次登入還沒有模組操作紀錄。")
         return
     st.dataframe([{
-        "時間（台北）": pd.Timestamp(item.occurred_at).tz_convert("Asia/Taipei").strftime("%H:%M:%S"),
+        "日期與時間（台北）": pd.Timestamp(item.occurred_at).tz_convert("Asia/Taipei").strftime("%Y-%m-%d %H:%M:%S"),
         "原畫面": module_display_name(item.source) or "—",
         "開啟畫面": module_display_name(item.target),
         "狀態": item.status,

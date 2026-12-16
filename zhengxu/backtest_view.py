@@ -373,6 +373,7 @@ def render_backtest(c_name, cfg, df_chart, explanation_style, grid_advice_metric
             "本次回測資料起訖日",
             value=(default_bt_start, default_bt_end),
             key=f"bt_date_range_{selected_stock}_{selected_tf}",
+            format="YYYY-MM-DD",
             help="預設使用目前圖表已有資料的完整期間；若輸入範圍超出圖表資料，系統會按目前 K 線週期重新下載。",
         )
         if isinstance(bt_date_selection, (tuple, list)):

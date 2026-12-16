@@ -133,8 +133,7 @@ def _render_scan_audit(audit):
                 st.dataframe(item["details"], width="stretch", hide_index=True)
 
 
-def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
-    account = st.session_state.get("auth_user")
+def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf, *, account=None):
     scope = AccountScope.from_session(account) if account and feature_enabled("GVI_RADAR_WORKFLOW") else None
     st.markdown("---")
     st.subheader(RADAR_DISPLAY_NAME)
@@ -324,7 +323,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
         else:
             st.session_state.pop("stock_screen_selected_ticker", None)
 
-    def load_data_from_sqlite_and_render(filter_list, title, is_custom_mode=False):
+    def load_data_from_sqlite_and_render(filter_list, title, progress_region, is_custom_mode=False):
         st.session_state["stock_screen_result"] = None
         st.session_state.pop(RADAR_EVIDENCE_KEY,None)
         captures = {}
@@ -345,7 +344,7 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
                             for symbol in symbols)
             st.session_state[RADAR_EVIDENCE_KEY] = (scope,captures)
         budget = monotonic() + 45.0
-        progress = st.progress(0.0, text=f"準備掃描 {len(symbols)} 檔；正在讀取資料。")
+        progress = progress_region.progress(0.0, text=f"準備掃描 {len(symbols)} 檔；正在讀取資料。")
         conn = sqlite3.connect(DB_FILE)
         try: df_db = pd.read_sql_query("SELECT * FROM market_data", conn)
         except Exception: df_db = pd.DataFrame()
@@ -426,7 +425,9 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
                 skipped[t] = f"個股掃描{kind}"
                 report_issue("個股掃描", kind)
 
-        progress.empty()
+        attempted = len(symbols) - budget_skipped
+        progress.progress(attempted / len(symbols) if symbols else 0.0,
+                          text=f"掃描結束：已嘗試 {attempted}/{len(symbols)} 檔｜未讀取 {budget_skipped} 檔")
         partial = (
             f"本次只完成部分掃描：{budget_skipped} 檔因時間預算未讀取。排名只代表本次已完成的資料。"
             if budget_skipped else None
@@ -475,17 +476,22 @@ def render_radar(_render_stock_actions, cfg, explanation_style, selected_tf):
     with scan_tab:
         col_btn1, col_btn2, col_btn3 = st.columns(3)
         with col_btn1:
-            if st.button("🇹🇼 掃描台股核心名單", type="secondary", use_container_width=True):
-                scan_triggered_this_run = True
-                load_data_from_sqlite_and_render(AUTO_TW_UNIVERSE, "🇹🇼 台灣股市核心策略篩選結果")
+            scan_tw = st.button("🇹🇼 掃描台股核心名單", type="secondary", use_container_width=True)
         with col_btn2:
-            if st.button("🇺🇸 掃描美股核心名單", type="secondary", use_container_width=True):
-                scan_triggered_this_run = True
-                load_data_from_sqlite_and_render(AUTO_US_UNIVERSE, "🇺🇸 美國股市核心策略篩選結果")
+            scan_us = st.button("🇺🇸 掃描美股核心名單", type="secondary", use_container_width=True)
         with col_btn3:
-            if st.button("🚀 掃描自訂觀察名單", type="primary", use_container_width=True):
-                scan_triggered_this_run = True
-                load_data_from_sqlite_and_render(custom_scan_list, "🎯 操盤手自訂名單策略篩選結果", is_custom_mode=True)
+            scan_custom = st.button("🚀 掃描自訂觀察名單", type="primary", use_container_width=True)
+        progress_region = st.empty()
+        if scan_tw:
+            scan_triggered_this_run = True
+            load_data_from_sqlite_and_render(AUTO_TW_UNIVERSE, "🇹🇼 台灣股市核心策略篩選結果", progress_region)
+        elif scan_us:
+            scan_triggered_this_run = True
+            load_data_from_sqlite_and_render(AUTO_US_UNIVERSE, "🇺🇸 美國股市核心策略篩選結果", progress_region)
+        elif scan_custom:
+            scan_triggered_this_run = True
+            load_data_from_sqlite_and_render(custom_scan_list, "🎯 操盤手自訂名單策略篩選結果",
+                                             progress_region, is_custom_mode=True)
         saved_screen_result = st.session_state.get("stock_screen_result")
         criteria = ((strat_gvi, strat_momentum, strat_qarp), selected_tf)
         has_saved_result = isinstance(saved_screen_result, dict) and isinstance(

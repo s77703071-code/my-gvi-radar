@@ -52,6 +52,21 @@ from .workbench import (
 )
 
 
+_APP_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _read_release_fingerprint(root):
+    try:
+        return source_fingerprint(root)
+    except OSError:
+        return None
+
+
+# Python modules and their imported callables can survive a Streamlit rerun.
+# Do not use the digest of new files on disk as proof that they are executing.
+_STARTUP_SOURCE = _read_release_fingerprint(_APP_ROOT)
+
+
 def _render_platform_view(scope, target, render, *args):
     symbol = st.session_state.get("selected_stock_input", "")
     view_key = (scope, target, symbol)
@@ -75,23 +90,27 @@ def _render_platform_view(scope, target, render, *args):
 
 def run():
     st.set_page_config(page_title="正序｜投資研究與管理", layout="wide", page_icon="📈")
+    root = _APP_ROOT
+    if st.query_params.get("version") == "1":
+        with st.sidebar.expander("應用程式版本", expanded=True):
+            disk = _read_release_fingerprint(root)
+            if disk is None or _STARTUP_SOURCE is None:
+                st.warning("目前無法核對執行版本；請重啟隔離站後再驗收。")
+                st.stop()
+            st.caption("本程序啟動時的來源指紋（SHA-256）")
+            st.code(_STARTUP_SOURCE, language=None)
+            if disk != _STARTUP_SOURCE:
+                st.caption("目前磁碟來源指紋（不代表正在執行）")
+                st.code(disk, language=None)
+                st.error("磁碟原始碼已更新，但本程序尚未重啟。請重啟後再驗收；本次不開放操作。")
+                st.stop()
     reset_dividend_source_cache()
-    root = Path(__file__).resolve().parents[1]
     theme_path = root / "assets" / "zhengxu.css"
     if theme_path.is_file():
         st.markdown(
             f'<style class="zhengxu-theme">{theme_path.read_text(encoding="utf-8")}</style>',
             unsafe_allow_html=True,
         )
-    if st.query_params.get("version") == "1":
-        with st.sidebar.expander("應用程式版本", expanded=True):
-            try:
-                fingerprint = source_fingerprint(root)
-            except OSError:
-                st.warning("目前無法核對應用程式版本。")
-            else:
-                st.caption("應用程式原始碼指紋（SHA-256）")
-                st.code(fingerprint, language=None)
     init_db()
     auth_user = render_account_gate()
     try:

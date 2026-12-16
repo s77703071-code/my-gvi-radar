@@ -437,6 +437,7 @@ def render_chip_flow(auth_user, df_chart, selected_stock, selected_tf):
                     "分點資料日期",
                     value=default_branch_date,
                     key=f"chip_branch_date_{account_id}_{stock_code}",
+                    format="YYYY-MM-DD",
                 )
                 branch_date_text = branch_trade_date.strftime("%Y-%m-%d")
                 with st.spinner(f"自動讀取 {stock_code} 的券商分點資料…"):
