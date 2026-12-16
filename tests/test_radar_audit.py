@@ -73,31 +73,27 @@ class RadarAuditTests(TestCase):
             self.assertEqual(fetch_tw_official_pb_pe("3293.TWO", day=date(2026, 12, 15), report_source_issue=notify), (None, None))
         notify.assert_called_once_with("TPEx 本益比／股價淨值比","逾時")
 
-    def test_twse_schema_and_info_outage_fall_back_to_same_date_book_value(self):
-        response = Mock(status_code=200)
-        response.json.return_value = {"stat":"OK", "date":"20261215",
-            "fields":["證券代號","證券名稱","收盤價","殖利率(%)","股利年度","本益比","股價淨值比","財報年/季"],
-            "data":[["2603","Example","210","4","115","12","3","115/3"]], "total":1,
-        }
+    def test_taiwan_missing_fundamentals_never_creates_rounded_ratio_proxies(self):
         stock = Mock()
         type(stock).info = property(lambda _: (_ for _ in ()).throw(TimeoutError()))
         stock.history.return_value = pd.DataFrame({"Close":[205.]}, index=pd.DatetimeIndex(["2026-12-15"]))
         notify = Mock()
-        with patch("zhengxu.market_data.requests.get", return_value=response) as get:
+        with patch("zhengxu.market_data.fetch_tw_official_pb_pe") as estimate:
             row = read_market_snapshot("2603.TW", stock=stock, report_source_issue=notify)
-        self.assertEqual(get.call_args.kwargs["params"]["date"], "20261215")
-        self.assertEqual(row["book_value"], 70.)
-        self.assertEqual(row["roe"], .25)
+        estimate.assert_not_called()
+        self.assertEqual(row["close"], 205.)
+        for field in ("book_value", "roe", "gvi", "bv_source", "roe_source"):
+            self.assertIsNone(row[field])
         notify.assert_called_once_with("Yahoo Finance 公司資料", "逾時")
 
-    def test_tpex_missing_dated_close_never_uses_undated_spot(self):
+    def test_tpex_missing_fundamentals_do_not_infer_from_undated_spot(self):
         stock = Mock()
-        stock.history.return_value = pd.DataFrame()
-        with patch("zhengxu.market_data.fetch_tw_official_pb_pe", return_value=(3., 12., None)):
+        with patch("zhengxu.market_data.fetch_tw_official_pb_pe") as estimate:
             row = read_market_snapshot("3293.TWO", stock=stock, info={"currentPrice":300., "bookValue":float("nan")})
-        self.assertIsNone(row["book_value"])
-        self.assertIsNone(row["gvi"])
-        self.assertEqual(row["roe"], .25)
+        estimate.assert_not_called()
+        stock.history.assert_not_called()
+        for field in ("book_value", "roe", "gvi"):
+            self.assertIsNone(row[field])
 
     def test_streamlit_audit_shows_failures_and_expandable_subscores(self):
         script = """

@@ -21,9 +21,10 @@ FEEDS = {
 # guess an industry from a numerical code or probe every category per stock.
 TW_VERIFIED_CATEGORIES = {
     "2207.TW": "diversified",
-    "2881.TW": "financial_holding",
-    "2882.TW": "financial_holding",
-    "2891.TW": "financial_holding",
+    **{f"{code}.TW": "financial_holding" for code in (
+        "2880", "2881", "2882", "2883", "2884", "2885", "2886",
+        "2887", "2889", "2890", "2891", "2892", "5880",
+    )},
 }
 TW_CATEGORY_FEEDS = {
     "diversified": ("TWSE 異業資產負債表 OpenAPI",
