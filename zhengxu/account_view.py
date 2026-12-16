@@ -1,7 +1,10 @@
 """Public welcome, sign-in and account recovery forms."""
 
+from dataclasses import dataclass
+from math import isfinite
 import os
 import re
+from typing import Callable
 from urllib.parse import urlsplit
 import time
 import streamlit as st
@@ -119,8 +122,82 @@ def _render_public_information():
                 st.caption(f"{label}連結尚未公開。")
 
 
-def render_account_gate():
+@dataclass(frozen=True)
+class ManagedBrowserSession:
+    """Server-only dependency, never constructed from browser claims.
+
+    Resolve must verify the current opaque session and return one account with an
+    unexpired Supabase access token, or None. Revoke returns True only on confirmed
+    invalidation. The normal application entry point never creates this dependency.
+    """
+    resolve: Callable[[], dict | None]
+    revoke: Callable[[], bool]
+
+
+def _managed_scope(account):
+    scope = AccountScope.from_session(account)
+    access = account.get("access_token")
+    expires = account.get("access_expires_at")
+    display = account.get("display_name") or account.get("username")
+    if (scope.cloud_id is None or not isinstance(access, str) or not access.strip()
+            or not isinstance(display, str) or not display.strip()
+            or type(expires) not in (int, float) or not isfinite(expires) or expires <= time.time()):
+        raise ValueError("Missing or expired managed account")
+    return scope
+
+
+def _render_managed_account(session):
+    """Recheck on every render; never fall back to a cached or password-form account."""
+    logout_pending = "managed_browser_logout_pending"
+    logout_clicked = st.sidebar.button(
+        "重試登出" if st.session_state.get(logout_pending) else "登出", key="managed_browser_logout",
+    )
+    if logout_clicked:
+        _logout_account()
+        st.session_state[logout_pending] = True
+        try:
+            if session.revoke() is not True:
+                raise ServiceReadError()
+        except ServiceReadError:
+            st.warning("未能確認伺服器端登出，已關閉本頁私人內容。請重試登出。")
+        else:
+            st.session_state.pop(logout_pending, None)
+            st.info("已登出。")
+        st.stop()
+    if st.session_state.get(logout_pending):
+        st.warning("尚未確認伺服器端登出。請按重試登出。")
+        st.stop()
+
+    try:
+        account = session.resolve()
+        scope = _managed_scope(account) if account is not None else None
+    except (ValueError, ServiceReadError):
+        _logout_account()
+        st.warning("無法核對工作階段，未載入私人資料。")
+        st.button("重新核對工作階段", key="managed_browser_retry")
+        st.stop()
+    if scope is None:
+        _logout_account()
+        st.info("尚未登入或工作階段已失效。請從原登入入口重新登入。")
+        st.stop()
+
+    previous = st.session_state.get("auth_user")
+    if previous is not None:
+        try:
+            prior_scope = AccountScope.from_session(previous)
+        except ValueError:
+            prior_scope = None
+        if prior_scope != scope:
+            _logout_account()
+    st.session_state["auth_user"] = account
+    st.sidebar.success(f"已登入：{account.get('display_name') or account['username']}")
+    return account
+
+
+def render_account_gate(*, managed_session=None):
     st.sidebar.markdown("### 正序")
+    if managed_session is not None:
+        return _render_managed_account(managed_session)
     if st.session_state.pop("account_relogin_requested", False):
         _logout_account()
         st.session_state["account_login_view"] = True
