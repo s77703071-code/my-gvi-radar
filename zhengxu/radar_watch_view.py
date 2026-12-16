@@ -105,5 +105,5 @@ def render_radar_watch_alert(account, event_key):
     if feature_enabled("GVI_RADAR_WORKFLOW"):
         from .radar_view import _open_workflow_from_radar
 
-        st.button("接續至研究工作流",key=f"radar_watch_handoff_{key}",on_click=_open_workflow_from_radar,
+        st.button("開啟研究筆記",key=f"radar_watch_handoff_{key}",on_click=_open_workflow_from_radar,
                   args=(AccountScope.from_session(account),result))

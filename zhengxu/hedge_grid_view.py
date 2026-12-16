@@ -585,7 +585,7 @@ def render_hedge_grid_follow_up(account, archive, run_id):
                            file_name=f"hedge-grid-{evidence.archive['input_digest'][:12]}.json",
                            mime="application/json",key=f"{key}_download")
         if not saved.source_error:
-            st.button("將續查交給研究工作流",key=f"{key}_handoff",
+            st.button("續查研究筆記",key=f"{key}_handoff",
                       on_click=open_research_with_evidence,
                       args=(st.session_state,HEDGE_HANDOFF_KEY,scope,evidence))
 
@@ -716,6 +716,6 @@ def render_hedge_grid(account, selected_stock, *, read_ledger=None):
                     else:
                         st.warning("重跑結果和本次快照有差異，請保留原始證據。")
             if not saved.source_error:
-                st.button("接續至研究工作流",key="workbench_hedge_grid_handoff",
+                st.button("開啟研究筆記",key="workbench_hedge_grid_handoff",
                           on_click=open_research_with_evidence,
                           args=(st.session_state,HEDGE_HANDOFF_KEY,scope,evidence))

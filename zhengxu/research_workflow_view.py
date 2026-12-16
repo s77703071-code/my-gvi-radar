@@ -6,6 +6,8 @@ from hashlib import sha256
 
 import streamlit as st
 
+from .module_registry import RESEARCH_NOTES_LABEL
+
 from .discipline_view import render_discipline
 from .administration import _dual_grid_access_decision
 from .backtest_job_view import render_backtest_job
@@ -247,7 +249,8 @@ def _render_save_journal(account, run, analyses):
 
 
 def render_research_workflow(account, read_ledger, *, demo_only=False):
-    st.subheader("研究工作流（測試版）")
+    st.subheader(RESEARCH_NOTES_LABEL)
+    st.caption("功能測試版")
     journal_enabled = (
         not demo_only and feature_enabled("GVI_RESEARCH_JOURNAL")
         and AccountScope.from_session(account).cloud_id is not None
@@ -258,7 +261,7 @@ def render_research_workflow(account, read_ledger, *, demo_only=False):
     )
     if journal_enabled or drafts_enabled:
         areas = ("執行研究",) + (("研究日誌",) if journal_enabled else ()) + (("私人草稿",) if drafts_enabled else ())
-        area = st.radio("研究工作流區段", areas, horizontal=True, key="workbench_research_area")
+        area = st.radio("研究筆記區段", areas, horizontal=True, key="workbench_research_area")
         if area == "私人草稿":
             render_research_drafts(account)
             return

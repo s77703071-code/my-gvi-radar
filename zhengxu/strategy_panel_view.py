@@ -137,5 +137,5 @@ def render_multi_symbol_study(account, selected_stock, is_taiwan):
                 symbols = result["symbols"]
                 anchor = st.selectbox("接續研究的標的", symbols,
                                       index=symbols.index(selected_stock) if selected_stock in symbols else 0)
-                st.button("接續至研究工作流", key="workbench_multi_symbol_continue",
+                st.button("開啟研究筆記", key="workbench_multi_symbol_continue",
                           on_click=_open_workflow_from_study, args=(owner, result, anchor))

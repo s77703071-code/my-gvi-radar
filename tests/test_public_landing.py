@@ -15,7 +15,7 @@ class PublicLandingTest(TestCase):
         app.button(key="open_public_demo").click().run()
         self.assertFalse(app.exception)
         self.assertTrue(app.button(key="close_public_demo"))
-        self.assertTrue(any("研究工作流" in item.value for item in app.subheader))
+        self.assertTrue(any("研究筆記" in item.value for item in app.subheader))
         app.button(key="close_public_demo").click().run()
         self.assertFalse(app.exception)
         self.assertTrue(app.button(key="open_account_login"))

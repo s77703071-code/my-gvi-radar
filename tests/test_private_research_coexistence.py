@@ -5,7 +5,7 @@ import pandas as pd
 from streamlit.testing.v1 import AppTest
 
 from zhengxu import account_view, application, grid_workspace, guest_research, research_drafts
-from zhengxu.module_registry import GRID_PAGE_KEY, GRID_WORKSPACE
+from zhengxu.module_registry import GRID_PAGE_KEY, GRID_WORKSPACE, module_display_name
 from zhengxu.research_workflow_view import render_research_workflow
 from zhengxu.satellite_grid_view import SATELLITE_GRID
 
@@ -64,7 +64,7 @@ def test_guest_login_private_modules_logout_and_second_account(monkeypatch):
         assert not app.exception
 
     def open_satellite():
-        next(b for b in app.button if b.label == GRID_WORKSPACE).click().run()
+        next(b for b in app.button if b.label == module_display_name(GRID_WORKSPACE)).click().run()
         app.radio(key=GRID_PAGE_KEY).set_value(SATELLITE_GRID).run()
         assert not app.exception
         return next(w for w in app.selectbox if w.label == "研究分類（僅本次登入）")

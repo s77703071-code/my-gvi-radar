@@ -29,7 +29,7 @@ def render_institutional():
     account = st.session_state.get("auth_user")
     scope = AccountScope.from_session(account) if account and feature_enabled("GVI_INSTITUTIONAL_WORKFLOW") else None
     st.markdown("---")
-    st.markdown("### 🏦 台股三大法人獨立選股策略")
+    st.markdown("### 法人選股")
     st.caption("只掃描自訂觀察名單中的台股普通股。百分比是把法人當日交易量放到公司已發行股數的規模中比較；正值代表買進多於賣出，負值代表賣出多於買進。這是當日交易流量，不是法人持股比例，也不代表後續方向。")
     filter_tab, history_tab = st.tabs(("策略篩選", "連續進出"))
     with filter_tab:
@@ -125,7 +125,7 @@ def render_institutional():
                 evidence = saved_scan[1][selected]
                 st.write(evidence.decision)
                 st.caption(evidence.evidence_text())
-                st.button("接續至研究工作流", key="workbench_institutional_continue",
+                st.button("開啟研究筆記", key="workbench_institutional_continue",
                           on_click=_open_institutional_research, args=(scope, evidence))
     with history_tab:
         saved_flow_streak = st.session_state.get('inst_strategy_flow_streak')

@@ -19,7 +19,7 @@ from .asset_state import build_asset_state
 from .chart_view import daily_candlestick, render_chart_workspace
 from .foundation import ACTIVITY_KEY, AccountScope, ServiceReadError, failure_message, module_events, feature_enabled
 from .hedge_view import render_hedge
-from .module_registry import DUAL_GRID_MODULE, EDUCATION, FIXED_GRID_PLAN_KEY, GRID_COMPARE, GRID_PAGE_KEY, GRID_PAGES, GRID_WORKSPACE, RADAR, module_display_name
+from .module_registry import DUAL_GRID_MODULE, EDUCATION, FIXED_GRID_PLAN_KEY, GRID_COMPARE, GRID_PAGE_KEY, GRID_PAGES, GRID_WORKSPACE, RADAR, STOCK_DIAGNOSIS_LABEL, module_display_name
 from .notifications_view import render_notifications
 from .market_data import (
     INDEX_HISTORY_PERIOD,
@@ -140,7 +140,7 @@ def _render_sidebar_stock_search():
     if "stock_search_query" not in st.session_state:
         st.session_state["stock_search_query"] = active
     st.sidebar.markdown("---")
-    st.sidebar.markdown("### 🔍 全球個股即時診斷")
+    st.sidebar.markdown(f"### {STOCK_DIAGNOSIS_LABEL}")
     st.sidebar.caption("可打公司簡稱、全名或股票代碼，例如長榮、1815 或 0050；不用加市場尾碼。按 Enter 或按鈕開啟 K 線。")
     with st.sidebar.form("stock_search", border=False, enter_to_submit=True):
         st.text_input("輸入股票代碼或公司名稱：", key="stock_search_query")
@@ -306,7 +306,7 @@ def _render_workbench_shortcuts(cloud, account):
     st.button("開啟三雷達", key="workbench_radar", on_click=_open_workbench_module,
               args=(RADAR,), width="stretch")
     if feature_enabled("GVI_GRID_WORKSPACE"):
-        st.button("開啟智慧網格交易",key="workbench_grid",on_click=_open_workbench_module,
+        st.button("開啟網格",key="workbench_grid",on_click=_open_workbench_module,
                   args=(GRID_WORKSPACE,),width="stretch")
     else:
         st.button("開啟策略比較", key="workbench_compare", on_click=_open_workbench_module,

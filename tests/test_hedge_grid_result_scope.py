@@ -51,7 +51,7 @@ class HedgeResultScopeTest(unittest.TestCase):
         self.assertTrue(any("不是只用所選狀態日" in item.value for item in app.caption))
         self.assertFalse(app.success)
         self.assertFalse(app.get("download_button"))
-        self.assertFalse(any("研究工作流" in button.label for button in app.button))
+        self.assertFalse(any("研究筆記" in button.label for button in app.button))
         table = app.dataframe[0].value
         for column in ("期末現金","期末主標的股數","期末避險標的股數","模擬成交次數"):
             self.assertIn(column,table)
@@ -67,7 +67,7 @@ class HedgeResultScopeTest(unittest.TestCase):
             app = AppTest.from_function(render_app).run()
         self.assertFalse(app.exception)
         self.assertFalse(any("僅供歷史觀察" in item.value for item in app.warning))
-        self.assertTrue(any("研究工作流" in button.label for button in app.button))
+        self.assertTrue(any("研究筆記" in button.label for button in app.button))
         ai.assert_called_once()
 
 
