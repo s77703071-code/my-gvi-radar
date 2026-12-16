@@ -64,7 +64,7 @@ def render_grid(price_val, selected_stock):
             **defaults, "capital": 100000, "mode": "1. 固定比例再平衡 (例如 1:1)", "ratio": 50,
         })
         keys = {field: f"grid_widget:{selected_stock}:{field}" for field in draft}
-        st.info(f"**本檔建議預設理由：**{recommendation_reason}")
+        st.info(f"本檔建議預設理由：{recommendation_reason}")
         if st.button("恢復本檔建議預設值", key="grid_restore_recommended"):
             draft.update(defaults)
             for field, value in defaults.items():

@@ -21,6 +21,7 @@ if page == "fixed":
     st.session_state.setdefault(FIXED_GRID_PLAN_KEY,{})[symbol] = GridPlan(symbol,75.0,120.0,10,100000,50,1)
     render_fixed_grid(symbol)
 """).run()
+    assert any(item.value == "本檔建議預設理由：test" for item in app.info)
     lower = "grid_widget:AAPL:lower"
     app.number_input(key=lower).set_value(77.0).run()
     app.radio[0].set_value("other").run()

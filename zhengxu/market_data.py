@@ -29,6 +29,7 @@ from .storage import (
 )
 from .institutional_source_status import InstitutionalFailure, InstitutionalIssue, InstitutionalSource, source_read_issue
 from .taiwan_index import TAIEX_SOURCE, read_taiex_history
+from .result_layout import display_iso_date
 
 
 def parse_roe(raw_roe):
@@ -744,7 +745,7 @@ def _render_tdcc_concentration(ticker):
         message = messages[status]
         last_valid = st.session_state.get(state_key)
         if last_valid is None:
-            st.warning(message + (f" 資料日期：{result['date']}。" if result.get("date") else ""))
+            st.warning(message + (f" 資料日期：{display_iso_date(result['date'])}。" if result.get("date") else ""))
             return
         st.warning(message + " 以下為本次工作階段最後有效資料，未更新。")
         result = last_valid
@@ -763,10 +764,12 @@ def _render_tdcc_concentration(ticker):
         shares = result[f"{name}_shares"]
         if shares is not None:
             column.caption(f"級距合計 {shares:,} 股／單位")
+    current_day = display_iso_date(result.get("date"))
     if any(result[f"{name}_change_pp"] is not None for name in labels):
-        st.caption(f"比較日期：{result['previous_date']} → {result['date']}。占比變化以百分點計。")
+        previous_day = display_iso_date(result.get("previous_date"))
+        st.caption(f"比較日期：{previous_day} → {current_day}。占比變化以百分點計。")
     else:
-        st.caption(f"資料日期：{result['date']}。目前沒有可比較的前期級距資料。")
+        st.caption(f"資料日期：{current_day}。目前沒有可比較的前期級距資料。")
 
 def fetch_mops_insider_holding(ticker):
     """Read latest MOPS monthly director/insider holding table for a single Taiwan company."""
